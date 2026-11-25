@@ -139,6 +139,33 @@ profiles remain in `.milo/profile/<user-hash>/user.md` and `soul.md`.
 The agent can selectively update its current user's `user.md` through the
 `profile` tool; it cannot modify `soul.md`.
 
+### Local Sandbox Tool
+
+The optional `[sandbox]` configuration exposes the `sandbox_exec` Tool to the
+Rig Agent. It accepts structured executable paths and arguments, never a shell
+command string. Only entries declared in `[[sandbox.command]]` may run; `*`
+matches exactly one argument and is not shell expansion.
+
+The sandbox starts a sibling `milo-sandbox` helper binary. For local
+development, build both binaries before enabling it:
+
+```sh
+cargo build --bins
+```
+
+`source_dir` is mounted as the read-only lower layer of the temporary overlay
+workspace. This lets allowlisted inspection commands such as `git status`,
+`git log`, `git diff`, `ls`, `cat`, and `rg` see the repository while keeping
+all writes in the temporary upper layer. Add each allowed command and argument
+shape as a separate `[[sandbox.command]]` entry.
+
+When enabled on Linux, each execution starts in user, mount, PID, IPC, UTS,
+and network namespaces. It uses an ephemeral overlay workspace, Landlock for
+filesystem restrictions, seccomp for dangerous syscall denial, and a timeout.
+The sandbox has no network and applies CPU, address-space, process-count, and
+output-size limits. If a required kernel feature or setup step fails, execution
+fails rather than running on the host.
+
 ### WeCom Media
 
 WeCom long connections accept text, mixed text/image, voice transcription,

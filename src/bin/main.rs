@@ -55,6 +55,7 @@ async fn main() -> Result<()> {
     let agent = RigAgent::new(
         config.model,
         config.agent,
+        config.sandbox,
         FileProfileStore::new(config.profile_dir),
         config.storage_dir,
     )?;

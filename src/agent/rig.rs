@@ -23,9 +23,9 @@ use rig_memory::{
 use crate::{
     agent::{
         profile::{Profile, ProfileStore},
-        tools::ProfileTool,
+        tools::{ProfileTool, SandboxTool},
     },
-    config::{AgentConfig, ModelConfig, ReasoningEffort},
+    config::{AgentConfig, ModelConfig, ReasoningEffort, SandboxConfig},
     gateway::{
         Agent, AgentEvent, AgentStream, Channel, CompletionCallEvent, InboundMessage,
         ToolCallEvent, ToolResultEvent,
@@ -37,6 +37,7 @@ pub struct RigAgent<S: ProfileStore> {
     model_name: String,
     reasoning_effort: ReasoningEffort,
     settings: AgentConfig,
+    sandbox: SandboxConfig,
     profile_store: Arc<S>,
     conversation_store: DirStore,
     compaction: Option<CompactionPolicy>,
@@ -74,6 +75,7 @@ impl<S: ProfileStore> Clone for RigAgent<S> {
             model_name: self.model_name.clone(),
             reasoning_effort: self.reasoning_effort,
             settings: self.settings.clone(),
+            sandbox: self.sandbox.clone(),
             profile_store: self.profile_store.clone(),
             conversation_store: self.conversation_store.clone(),
             compaction: self.compaction,
@@ -138,6 +140,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
     pub fn new(
         model: ModelConfig,
         settings: AgentConfig,
+        sandbox: SandboxConfig,
         profile_store: S,
         storage_dir: PathBuf,
     ) -> Result<Self> {
@@ -153,6 +156,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             model_name: model.model,
             reasoning_effort: model.reasoning_effort,
             settings,
+            sandbox,
             profile_store: Arc::new(profile_store),
             conversation_store,
             compaction,
@@ -265,6 +269,7 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                     agent.profile_store.clone(),
                     profile_key,
                 ))
+                .tool(SandboxTool::new(agent.sandbox.clone()))
                 .default_max_turns(2)
                 .build();
             let mut stream = rig_agent

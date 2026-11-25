@@ -42,6 +42,54 @@ max_history_messages = 12
 # Maximum background compression attempts after one response. Defaults to 3.
 max_compression_attempts = 3
 
+[sandbox]
+# Linux only. When enabled, commands run in user, mount, PID, IPC, UTS, and
+# network namespaces with a temporary overlay workspace, Landlock, and seccomp.
+enabled = false
+workspace_dir = ".milo/sandbox"
+# This directory becomes the read-only lower layer of each temporary overlay.
+source_dir = "."
+timeout_seconds = 10
+max_output_bytes = 65_536
+max_memory_bytes = 268_435_456
+max_processes = 32
+
+# Each program and argument shape must be explicitly allowed. "*" matches one
+# complete argument; it is never evaluated by a shell.
+[[sandbox.command]]
+program = "/usr/bin/python3"
+args = ["-c", "*"]
+
+# Read-only repository inspection commands. Each allowed argument pattern is a
+# separate entry; "*" matches exactly one argument.
+[[sandbox.command]]
+program = "/usr/bin/git"
+args = ["status", "--short"]
+
+[[sandbox.command]]
+program = "/usr/bin/git"
+args = ["log", "--oneline", "-n", "*"]
+
+[[sandbox.command]]
+program = "/usr/bin/git"
+args = ["diff", "--stat"]
+
+[[sandbox.command]]
+program = "/usr/bin/ls"
+args = []
+
+[[sandbox.command]]
+program = "/usr/bin/pwd"
+args = []
+
+[[sandbox.command]]
+program = "/usr/bin/cat"
+args = ["*"]
+
+[[sandbox.command]]
+program = "/usr/bin/rg"
+args = ["*"]
+
 [log]
 # off, error, warn, info, debug, or trace.
 level = "info"

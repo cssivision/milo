@@ -17,6 +17,8 @@ pub struct Config {
     pub agent: AgentConfig,
     #[serde(default)]
     pub log: LogConfig,
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
     #[serde(default = "defaults::storage_dir")]
     pub storage_dir: PathBuf,
     #[serde(default = "defaults::profile_dir")]
@@ -94,6 +96,33 @@ pub struct LogConfig {
     pub level: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SandboxConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "defaults::sandbox_workspace_dir")]
+    pub workspace_dir: PathBuf,
+    #[serde(default = "defaults::sandbox_source_dir")]
+    pub source_dir: PathBuf,
+    #[serde(default = "defaults::sandbox_timeout_seconds")]
+    pub timeout_seconds: u64,
+    #[serde(default = "defaults::sandbox_max_output_bytes")]
+    pub max_output_bytes: usize,
+    #[serde(default = "defaults::sandbox_max_memory_bytes")]
+    pub max_memory_bytes: u64,
+    #[serde(default = "defaults::sandbox_max_processes")]
+    pub max_processes: u64,
+    #[serde(default)]
+    pub command: Vec<SandboxCommandConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SandboxCommandConfig {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessPolicy {
@@ -120,6 +149,18 @@ impl Config {
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join(&config.profile_dir);
+        }
+        if config.sandbox.workspace_dir.is_relative() {
+            config.sandbox.workspace_dir = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&config.sandbox.workspace_dir);
+        }
+        if config.sandbox.source_dir.is_relative() {
+            config.sandbox.source_dir = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&config.sandbox.source_dir);
         }
         config.validate()?;
         Ok(config)
@@ -148,6 +189,7 @@ impl Config {
         if self.profile_dir.as_os_str().is_empty() {
             bail!("profile_dir cannot be empty");
         }
+        validate_sandbox(&self.sandbox)?;
 
         if self.gateway.is_empty() {
             bail!("at least one [[gateway]] entry is required");
@@ -199,6 +241,21 @@ impl Default for LogConfig {
     }
 }
 
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            workspace_dir: defaults::sandbox_workspace_dir(),
+            source_dir: defaults::sandbox_source_dir(),
+            timeout_seconds: defaults::sandbox_timeout_seconds(),
+            max_output_bytes: defaults::sandbox_max_output_bytes(),
+            max_memory_bytes: defaults::sandbox_max_memory_bytes(),
+            max_processes: defaults::sandbox_max_processes(),
+            command: Vec::new(),
+        }
+    }
+}
+
 fn required(name: &str, value: &str) -> Result<()> {
     if value.trim().is_empty() {
         bail!("{name} cannot be empty");
@@ -232,6 +289,45 @@ fn validate_wecom(config: &WecomConfig) -> Result<()> {
     Ok(())
 }
 
+fn validate_sandbox(config: &SandboxConfig) -> Result<()> {
+    if !config.enabled {
+        return Ok(());
+    }
+    if config.command.is_empty() {
+        bail!("sandbox.command must not be empty when sandbox.enabled is true");
+    }
+    if !config.source_dir.is_dir() {
+        bail!(
+            "sandbox.source_dir must be an existing directory: {}",
+            config.source_dir.display()
+        );
+    }
+    if config.timeout_seconds == 0 {
+        bail!("sandbox.timeout_seconds must be greater than zero");
+    }
+    if config.max_output_bytes == 0 {
+        bail!("sandbox.max_output_bytes must be greater than zero");
+    }
+    if config.max_memory_bytes == 0 {
+        bail!("sandbox.max_memory_bytes must be greater than zero");
+    }
+    if config.max_processes == 0 {
+        bail!("sandbox.max_processes must be greater than zero");
+    }
+    for command in &config.command {
+        if !(command.program.starts_with("/usr/bin/") || command.program.starts_with("/bin/")) {
+            bail!(
+                "sandbox command program must be an absolute path below /usr/bin or /bin: {}",
+                command.program
+            );
+        }
+        if command.args.iter().any(|arg| arg.contains('\0')) {
+            bail!("sandbox command argument patterns must not contain NUL bytes");
+        }
+    }
+    Ok(())
+}
+
 mod defaults {
     use super::{AccessPolicy, ReasoningEffort};
     use std::path::PathBuf;
@@ -247,6 +343,12 @@ mod defaults {
     const LOG_LEVEL: &str = "info";
     const STORAGE_DIR: &str = ".milo";
     const PROFILE_DIR: &str = ".milo/profile";
+    const SANDBOX_WORKSPACE_DIR: &str = ".milo/sandbox";
+    const SANDBOX_SOURCE_DIR: &str = ".";
+    const SANDBOX_TIMEOUT_SECONDS: u64 = 10;
+    const SANDBOX_MAX_OUTPUT_BYTES: usize = 65_536;
+    const SANDBOX_MAX_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+    const SANDBOX_MAX_PROCESSES: u64 = 32;
 
     pub(super) fn websocket_url() -> String {
         WECOM_WS_URL.to_owned()
@@ -291,6 +393,30 @@ mod defaults {
     pub(super) fn profile_dir() -> PathBuf {
         PathBuf::from(PROFILE_DIR)
     }
+
+    pub(super) fn sandbox_workspace_dir() -> PathBuf {
+        PathBuf::from(SANDBOX_WORKSPACE_DIR)
+    }
+
+    pub(super) fn sandbox_source_dir() -> PathBuf {
+        PathBuf::from(SANDBOX_SOURCE_DIR)
+    }
+
+    pub(super) const fn sandbox_timeout_seconds() -> u64 {
+        SANDBOX_TIMEOUT_SECONDS
+    }
+
+    pub(super) const fn sandbox_max_output_bytes() -> usize {
+        SANDBOX_MAX_OUTPUT_BYTES
+    }
+
+    pub(super) const fn sandbox_max_memory_bytes() -> u64 {
+        SANDBOX_MAX_MEMORY_BYTES
+    }
+
+    pub(super) const fn sandbox_max_processes() -> u64 {
+        SANDBOX_MAX_PROCESSES
+    }
 }
 
 #[cfg(test)]
@@ -318,6 +444,7 @@ mod tests {
             },
             agent: AgentConfig::default(),
             log: LogConfig::default(),
+            sandbox: SandboxConfig::default(),
             storage_dir: defaults::storage_dir(),
             profile_dir: defaults::profile_dir(),
         };
