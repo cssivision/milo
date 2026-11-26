@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 /// Returns the current time in the requested or host-local timezone.
+#[derive(Clone)]
 pub struct CurrentTimeTool;
 
 #[derive(Deserialize)]

@@ -11,15 +11,23 @@
 
 # open: accept all users; allowlist: accept only the matching user IDs;
 # disabled: ignore messages.
-dm_policy = "open"
-group_policy = "open"
-dm_allow_from = []
-group_allow_from = []
+# dm_policy = "open"
+# group_policy = "open"
+# dm_allow_from = []
+# group_allow_from = []
 
 [[gateway]]
 type = "http"
 listen_addr = "127.0.0.1:3000"
 bearer_token = "replace_with_a_long_random_token"
+
+# Optional remote MCP tools. Each server is connected once during startup.
+# Tool names visible to the model are prefixed with `<name>__`.
+# [[mcp]]
+# name = "github"
+# url = "https://mcp.example.com/mcp"
+# [mcp.headers]
+# Authorization = "Bearer replace_with_a_token"
 
 [model]
 # An OpenAI Chat Completions compatible endpoint.
@@ -34,13 +42,16 @@ reasoning_effort = "medium"
 
 [agent]
 system_prompt = "You are a helpful assistant. Reply in the user's language and keep answers concise."
-# Number of completed user/assistant turns retained for each DM or group.
-max_history_messages = 12
+# Disable built-in toolsets: current_time, profile, file, terminal, todo.
+# MCP servers use the toolset name mcp:<server_name>.
+# disabled_toolsets = ["terminal", "mcp:github"]
 # Optional. Compress once a conversation reaches this fraction of its context window.
-# Defaults to 0.50.
-# compression_threshold_percent = 0.50
+# Defaults to 0.75.
+# compression_threshold_percent = 0.75
 # Maximum background compression attempts after one response. Defaults to 3.
 max_compression_attempts = 3
+# Maximum model/tool turns for one inbound message. Defaults to 2.
+max_turns = 99
 # Maximum same-turn tool calls that may run concurrently. Defaults to 16.
 # Built-in tools with overlapping write paths still run in call order. Terminal
 # is intentionally an exception and may run concurrently with other tools.

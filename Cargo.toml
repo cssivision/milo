@@ -24,14 +24,16 @@ chrono-tz = "0.10"
 env_logger = "0.11"
 futures-util = "0.3"
 getopts = "0.2"
+http = "1.4"
 log = "0.4"
 landlock = "0.4"
 libc = "0.2"
 mime_guess = "2.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-rig = "0.47"
+rig = { version = "0.47", features = ["rmcp"] }
 rig-core = "0.47"
 rig-memory = { version = "0.47", features = ["fs"] }
+rmcp = { version = "3.9", features = ["client", "transport-streamable-http-client-reqwest"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"

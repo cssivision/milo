@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -24,11 +24,11 @@ use crate::{
     agent::{
         profile::{Profile, ProfileStore},
         tools::{
-            CurrentTimeToolset, FileToolset, ProfileToolset, TerminalToolset, TodoToolset,
-            ToolContext, ToolRegistration,
+            CurrentTimeToolset, FileToolset, McpToolset, ProfileToolset, TerminalToolset,
+            TodoToolset, ToolContext, ToolRegistration,
         },
     },
-    config::{AgentConfig, ModelConfig, ReasoningEffort, SandboxConfig},
+    config::{AgentConfig, McpConfig, ModelConfig, ReasoningEffort, SandboxConfig},
     gateway::{
         Agent, AgentEvent, AgentStream, Channel, CompletionCallEvent, InboundMessage,
         ToolCallEvent, ToolResultEvent,
@@ -40,12 +40,21 @@ pub struct RigAgent<S: ProfileStore> {
     client: OpenAI,
     model_name: String,
     reasoning_effort: ReasoningEffort,
-    settings: AgentConfig,
+    agent_config: AgentConfig,
     sandbox: Arc<dyn SandboxBackend>,
     profile_store: Arc<S>,
     tool_registrations: Arc<[ToolRegistration]>,
     conversation_store: DirStore,
     compaction: Option<CompactionPolicy>,
+}
+
+/// Configuration owned by the Rig-backed agent runtime.
+pub struct RigAgentConfig {
+    pub model: ModelConfig,
+    pub agent: AgentConfig,
+    pub sandbox: SandboxConfig,
+    pub mcp: Vec<McpConfig>,
+    pub storage_dir: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +88,7 @@ impl<S: ProfileStore> Clone for RigAgent<S> {
             client: self.client.clone(),
             model_name: self.model_name.clone(),
             reasoning_effort: self.reasoning_effort,
-            settings: self.settings.clone(),
+            agent_config: self.agent_config.clone(),
             sandbox: self.sandbox.clone(),
             profile_store: self.profile_store.clone(),
             tool_registrations: self.tool_registrations.clone(),
@@ -143,36 +152,35 @@ fn reasoning(effort: ReasoningEffort) -> Reasoning {
 }
 
 impl<S: ProfileStore + 'static> RigAgent<S> {
-    pub fn new(
-        model: ModelConfig,
-        settings: AgentConfig,
-        sandbox: SandboxConfig,
-        profile_store: S,
-        storage_dir: PathBuf,
-    ) -> Result<Self> {
+    pub async fn new(config: RigAgentConfig, profile_store: S) -> Result<Self> {
         let registry = SandboxBackendRegistry::with_local();
-        Self::with_sandbox_registry(
+        let RigAgentConfig {
             model,
-            settings,
+            agent: agent_config,
             sandbox,
-            profile_store,
+            mcp,
             storage_dir,
-            &registry,
-        )
-    }
-
-    pub fn with_sandbox_registry(
-        model: ModelConfig,
-        settings: AgentConfig,
-        sandbox: SandboxConfig,
-        profile_store: S,
-        storage_dir: PathBuf,
-        registry: &SandboxBackendRegistry,
-    ) -> Result<Self> {
+        } = config;
         let conversation_store = DirStore::open(storage_dir.join("sessions"))?;
-        let compaction = CompactionPolicy::from_config(&model, &settings);
+        let compaction = CompactionPolicy::from_config(&model, &agent_config);
         if compaction.is_none() {
             warn!("context compression is disabled because no model context length is configured");
+        }
+        let mut tool_registrations = vec![
+            ToolRegistration::toolset(CurrentTimeToolset),
+            ToolRegistration::toolset(ProfileToolset),
+            ToolRegistration::toolset(FileToolset),
+            ToolRegistration::toolset(TerminalToolset),
+            ToolRegistration::toolset(TodoToolset::new(storage_dir.join("todos"))),
+        ];
+        for config in mcp {
+            let name = config.name.clone();
+            let toolset = McpToolset::connect(&config).await?;
+            info!(
+                "connected MCP server {name}: discovered {} tool(s)",
+                toolset.tool_count()
+            );
+            tool_registrations.push(ToolRegistration::toolset(toolset));
         }
         Ok(Self {
             client: OpenAIConfig::new(&model.api_key)
@@ -180,16 +188,10 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
                 .client(),
             model_name: model.model,
             reasoning_effort: model.reasoning_effort,
-            settings,
+            agent_config,
             sandbox: registry.build(sandbox)?,
             profile_store: Arc::new(profile_store),
-            tool_registrations: Arc::from([
-                ToolRegistration::toolset(CurrentTimeToolset),
-                ToolRegistration::toolset(ProfileToolset),
-                ToolRegistration::toolset(FileToolset),
-                ToolRegistration::toolset(TerminalToolset),
-                ToolRegistration::toolset(TodoToolset::new(storage_dir.join("todos"))),
-            ]),
+            tool_registrations: tool_registrations.into(),
             conversation_store,
             compaction,
         })
@@ -216,7 +218,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
     }
 
     fn system_prompt(&self, profile: &Profile) -> String {
-        let mut prompt = self.settings.system_prompt.clone();
+        let mut prompt = self.agent_config.system_prompt.clone();
         if !profile.soul_md.is_empty() {
             prompt.push_str("\n\nSoul:\n");
             prompt.push_str(&profile.soul_md);
@@ -316,6 +318,12 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                 agent.profile_store.clone(),
                 profile_key,
             )?;
+            let disabled_toolsets = agent
+                .agent_config
+                .disabled_toolsets
+                .iter()
+                .cloned()
+                .collect::<HashSet<_>>();
             let builder = AgentBuilder::new(agent.client.chat(&agent.model_name))
                 .name("milo")
                 .preamble(system_prompt)
@@ -323,18 +331,25 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                     agent.reasoning_effort,
                 )))
                 .memory(agent.conversation_store.clone());
-            let rig_agent = agent
-                .tool_registrations
-                .iter()
-                .fold(builder, |builder, registration| {
-                    registration.register(builder, &tool_context)
-                })
-                .default_max_turns(2)
+            let mut builder = builder;
+            for registration in agent.tool_registrations.iter() {
+                if registration
+                    .toolset_name()
+                    .is_some_and(|name| disabled_toolsets.contains(name))
+                {
+                    continue;
+                }
+                builder = registration
+                    .register(builder, &tool_context)
+                    .await?;
+            }
+            let rig_agent = builder
+                .default_max_turns(agent.agent_config.max_turns)
                 .build();
             let mut stream = rig_agent
                 .prompt(context)
                 .conversation(session_key.clone())
-                .tool_concurrency(agent.settings.max_parallel_tool_calls)
+                .tool_concurrency(agent.agent_config.max_parallel_tool_calls)
                 .ordered_by_footprint(true)
                 .stream();
             let mut output = String::new();
@@ -507,8 +522,8 @@ mod tests {
         let policy = CompactionPolicy::from_config(&model, &settings).unwrap();
 
         assert_eq!(policy.context_length, 1_000);
-        assert_eq!(policy.trigger_tokens, 500);
-        assert_eq!(policy.keep_recent_tokens, 250);
+        assert_eq!(policy.trigger_tokens, 750);
+        assert_eq!(policy.keep_recent_tokens, 375);
         assert_eq!(policy.max_attempts, 3);
     }
 

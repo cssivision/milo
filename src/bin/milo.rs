@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use getopts::Options;
 use log::info;
 use milo::{
-    agent::{RigAgent, profile::FileProfileStore},
+    agent::{RigAgent, RigAgentConfig, profile::FileProfileStore},
     config::{Config, GatewayConfig},
     gateway::{GatewayRuntime, WecomBot, serve_http},
 };
@@ -53,12 +53,16 @@ async fn main() -> Result<()> {
 
     let gateway_count = config.gateway.len();
     let agent = RigAgent::new(
-        config.model,
-        config.agent,
-        config.sandbox,
+        RigAgentConfig {
+            model: config.model,
+            agent: config.agent,
+            sandbox: config.sandbox,
+            mcp: config.mcp,
+            storage_dir: config.storage_dir,
+        },
         FileProfileStore::new(config.profile_dir),
-        config.storage_dir,
-    )?;
+    )
+    .await?;
     let gateway = GatewayRuntime::new(agent.clone());
     let mut tasks = tokio::task::JoinSet::new();
 

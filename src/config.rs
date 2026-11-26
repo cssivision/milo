@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -12,6 +12,8 @@ use serde::Deserialize;
 pub struct Config {
     #[serde(default)]
     pub gateway: Vec<GatewayConfig>,
+    #[serde(default)]
+    pub mcp: Vec<McpConfig>,
     pub model: ModelConfig,
     #[serde(default)]
     pub agent: AgentConfig,
@@ -67,15 +69,29 @@ pub struct HttpConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct McpConfig {
+    /// A unique, model-visible namespace for tools supplied by this server.
+    pub name: String,
+    /// The Streamable HTTP MCP endpoint.
+    pub url: String,
+    /// Optional static HTTP headers sent with every MCP request.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct AgentConfig {
     #[serde(default = "defaults::system_prompt")]
     pub system_prompt: String,
-    #[serde(default = "defaults::max_history_messages")]
-    pub max_history_messages: usize,
+    /// Toolset names disabled for every agent request.
+    #[serde(default)]
+    pub disabled_toolsets: Vec<String>,
     #[serde(default)]
     pub compression_threshold_percent: Option<f64>,
     #[serde(default = "defaults::max_compression_attempts")]
     pub max_compression_attempts: usize,
+    #[serde(default = "defaults::max_turns")]
+    pub max_turns: usize,
     #[serde(default = "defaults::max_parallel_tool_calls")]
     pub max_parallel_tool_calls: usize,
 }
@@ -162,8 +178,19 @@ impl Config {
         if self.agent.max_compression_attempts == 0 {
             bail!("agent.max_compression_attempts must be greater than zero");
         }
+        if self.agent.max_turns == 0 {
+            bail!("agent.max_turns must be greater than zero");
+        }
         if self.agent.max_parallel_tool_calls == 0 {
             bail!("agent.max_parallel_tool_calls must be greater than zero");
+        }
+        if let Some(name) = self
+            .agent
+            .disabled_toolsets
+            .iter()
+            .find(|name| name.trim().is_empty())
+        {
+            bail!("agent.disabled_toolsets cannot contain an empty toolset name: {name:?}");
         }
         if self.storage_dir.as_os_str().is_empty() {
             bail!("storage_dir cannot be empty");
@@ -175,6 +202,14 @@ impl Config {
 
         if self.gateway.is_empty() {
             bail!("at least one [[gateway]] entry is required");
+        }
+
+        let mut mcp_names = HashSet::new();
+        for mcp in &self.mcp {
+            validate_mcp(mcp)?;
+            if !mcp_names.insert(&mcp.name) {
+                bail!("duplicate MCP server name: {}", mcp.name);
+            }
         }
 
         let mut http_listen_addrs = HashSet::new();
@@ -201,9 +236,10 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             system_prompt: defaults::system_prompt(),
-            max_history_messages: defaults::max_history_messages(),
+            disabled_toolsets: vec![],
             compression_threshold_percent: None,
             max_compression_attempts: defaults::max_compression_attempts(),
+            max_turns: defaults::max_turns(),
             max_parallel_tool_calls: defaults::max_parallel_tool_calls(),
         }
     }
@@ -213,6 +249,12 @@ impl AgentConfig {
     pub fn compression_threshold_percent(&self) -> f64 {
         self.compression_threshold_percent
             .unwrap_or_else(defaults::compression_threshold_percent)
+    }
+
+    pub fn is_toolset_disabled(&self, name: &str) -> bool {
+        self.disabled_toolsets
+            .iter()
+            .any(|disabled| disabled == name)
     }
 }
 
@@ -267,6 +309,22 @@ fn validate_wecom(config: &WecomConfig) -> Result<()> {
     Ok(())
 }
 
+fn validate_mcp(config: &McpConfig) -> Result<()> {
+    required("mcp.name", &config.name)?;
+    required("mcp.url", &config.url)?;
+    let url = reqwest::Url::parse(&config.url).context("mcp.url must be a valid URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("mcp.url must start with http:// or https://");
+    }
+    for (name, value) in &config.headers {
+        http::HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("invalid MCP HTTP header name: {name}"))?;
+        http::HeaderValue::from_str(value)
+            .with_context(|| format!("invalid MCP HTTP header value for {name}"))?;
+    }
+    Ok(())
+}
+
 mod defaults {
     use super::{AccessPolicy, ReasoningEffort};
     use std::path::PathBuf;
@@ -276,9 +334,9 @@ mod defaults {
     const SYSTEM_PROMPT: &str =
         "You are a helpful assistant. Reply in the user's language and keep answers concise.";
     const REASONING_EFFORT: ReasoningEffort = ReasoningEffort::Medium;
-    const MAX_HISTORY_MESSAGES: usize = 12;
-    const COMPRESSION_THRESHOLD_PERCENT: f64 = 0.5;
+    const COMPRESSION_THRESHOLD_PERCENT: f64 = 0.75;
     const MAX_COMPRESSION_ATTEMPTS: usize = 3;
+    const MAX_TURNS: usize = 99;
     const MAX_PARALLEL_TOOL_CALLS: usize = 16;
     const LOG_LEVEL: &str = "info";
     const STORAGE_DIR: &str = ".milo";
@@ -305,16 +363,16 @@ mod defaults {
         REASONING_EFFORT
     }
 
-    pub(super) const fn max_history_messages() -> usize {
-        MAX_HISTORY_MESSAGES
-    }
-
     pub(super) const fn compression_threshold_percent() -> f64 {
         COMPRESSION_THRESHOLD_PERCENT
     }
 
     pub(super) const fn max_compression_attempts() -> usize {
         MAX_COMPRESSION_ATTEMPTS
+    }
+
+    pub(super) const fn max_turns() -> usize {
+        MAX_TURNS
     }
 
     pub(super) const fn max_parallel_tool_calls() -> usize {
@@ -358,6 +416,7 @@ mod tests {
                 dm_allow_from: vec![],
                 group_allow_from: vec![],
             })],
+            mcp: vec![],
             model: ModelConfig {
                 api_key: "key".into(),
                 base_url: "https://example.com/v1".into(),
@@ -403,6 +462,88 @@ mod tests {
     }
 
     #[test]
+    fn parses_mcp_servers_with_static_headers() {
+        let config: Config = toml::from_str(
+            r#"
+                [[gateway]]
+                type = "http"
+                bearer_token = "token"
+
+                [[mcp]]
+                name = "github"
+                url = "https://mcp.example.com/mcp"
+
+                [mcp.headers]
+                Authorization = "Bearer token"
+
+                [model]
+                api_key = "key"
+                base_url = "https://example.com/v1"
+                model = "test"
+            "#,
+        )
+        .unwrap();
+
+        config.validate().unwrap();
+        assert_eq!(config.mcp.len(), 1);
+        assert_eq!(config.mcp[0].headers["Authorization"], "Bearer token");
+    }
+
+    #[test]
+    fn rejects_duplicate_or_invalid_mcp_servers() {
+        let mut config: Config = toml::from_str(
+            r#"
+                [[gateway]]
+                type = "http"
+                bearer_token = "token"
+
+                [[mcp]]
+                name = "remote"
+                url = "https://one.example.com/mcp"
+
+                [[mcp]]
+                name = "remote"
+                url = "ftp://two.example.com/mcp"
+
+                [model]
+                api_key = "key"
+                base_url = "https://example.com/v1"
+                model = "test"
+            "#,
+        )
+        .unwrap();
+
+        assert!(config.validate().is_err());
+        config.mcp[1].name = "other".into();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_disabled_toolsets() {
+        let config: Config = toml::from_str(
+            r#"
+                [[gateway]]
+                type = "http"
+                bearer_token = "token"
+
+                [model]
+                api_key = "key"
+                base_url = "https://example.com/v1"
+                model = "test"
+
+                [agent]
+                disabled_toolsets = ["terminal", "mcp:github"]
+            "#,
+        )
+        .unwrap();
+
+        config.validate().unwrap();
+        assert!(config.agent.is_toolset_disabled("terminal"));
+        assert!(config.agent.is_toolset_disabled("mcp:github"));
+        assert!(!config.agent.is_toolset_disabled("file"));
+    }
+
+    #[test]
     fn context_compression_is_optional_with_sensible_defaults() {
         let config: Config = toml::from_str(
             r#"
@@ -421,8 +562,9 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.model.context_length, None);
         assert_eq!(config.model.reasoning_effort, ReasoningEffort::Medium);
-        assert_eq!(config.agent.compression_threshold_percent(), 0.5);
+        assert_eq!(config.agent.compression_threshold_percent(), 0.75);
         assert_eq!(config.agent.max_compression_attempts, 3);
+        assert!(config.agent.disabled_toolsets.is_empty());
     }
 
     #[test]
