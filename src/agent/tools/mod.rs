@@ -1,4 +1,5 @@
 mod context;
+mod current_time;
 mod file_helpers;
 mod patch;
 mod profile;
@@ -7,10 +8,173 @@ mod search_files;
 mod terminal;
 mod write_file;
 
+use std::sync::Arc;
+
+use rig::{
+    message::ToolName,
+    tool::{DynamicTool, IntoToolOutput, Tool, ToolExecutionError},
+};
+
 pub use context::ToolContext;
+pub use current_time::CurrentTimeTool;
 pub use patch::PatchTool;
 pub use profile::ProfileTool;
 pub use read_file::ReadFileTool;
 pub use search_files::SearchFilesTool;
 pub use terminal::TerminalTool;
 pub use write_file::WriteFileTool;
+
+/// A request-scoped collection of runtime tools.
+///
+/// Toolsets receive host-provided dependencies through [`ToolContext`], so a
+/// custom implementation can choose its tools per conversation.
+pub trait Toolset: Send + Sync {
+    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool>;
+}
+
+/// A registration accepted by an agent: either one direct tool or a toolset
+/// expanded for each request.
+#[derive(Clone)]
+pub enum ToolRegistration {
+    Tool(DynamicTool),
+    Toolset(Arc<dyn Toolset>),
+}
+
+impl ToolRegistration {
+    pub fn tool(tool: DynamicTool) -> Self {
+        Self::Tool(tool)
+    }
+
+    pub fn toolset(toolset: impl Toolset + 'static) -> Self {
+        Self::Toolset(Arc::new(toolset))
+    }
+
+    pub fn expand(&self, context: &ToolContext) -> Vec<DynamicTool> {
+        match self {
+            Self::Tool(tool) => vec![tool.clone()],
+            Self::Toolset(toolset) => toolset.tools(context),
+        }
+    }
+}
+
+/// Adapt a typed Rig tool into a runtime-defined tool for direct registration
+/// or use from a [`Toolset`].
+pub fn dynamic_tool<T>(tool: T) -> DynamicTool
+where
+    T: Tool + 'static,
+{
+    let name = ToolName::new(T::NAME).expect("Tool::NAME must be a valid tool name");
+    let description = tool.description();
+    let parameters = tool.parameters();
+    let annotations = tool.annotations();
+    let tool = Arc::new(tool);
+
+    DynamicTool::new_with_context(name, description, parameters, move |context, arguments| {
+        let tool = tool.clone();
+        Box::pin(async move {
+            let arguments = serde_json::from_value(arguments).map_err(|error| {
+                ToolExecutionError::invalid_args(format!("failed to parse tool arguments: {error}"))
+            })?;
+            let output = tool
+                .call(context, arguments)
+                .await
+                .map_err(|error| tool.map_error(error))?;
+            output.into_tool_output()
+        })
+    })
+    .with_annotations(annotations)
+}
+
+/// The built-in toolset that updates a user's durable profile.
+pub struct ProfileToolset;
+
+impl Toolset for ProfileToolset {
+    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
+        vec![dynamic_tool(profile::ProfileTool::new(
+            context.profile_store(),
+            context.profile_key().to_string(),
+        ))]
+    }
+}
+
+/// The built-in toolset for sandbox workspace file operations.
+pub struct FileToolset;
+
+impl Toolset for FileToolset {
+    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
+        vec![
+            dynamic_tool(read_file::ReadFileTool::new(context.clone())),
+            dynamic_tool(write_file::WriteFileTool::new(context.clone())),
+            dynamic_tool(patch::PatchTool::new(context.clone())),
+            dynamic_tool(search_files::SearchFilesTool::new(context.clone())),
+        ]
+    }
+}
+
+/// The built-in toolset for foreground sandbox command execution.
+pub struct TerminalToolset;
+
+impl Toolset for TerminalToolset {
+    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
+        vec![dynamic_tool(terminal::TerminalTool::new(context.clone()))]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rig::tool::{Tool, ToolContext, ToolExecutionError};
+    use serde::Deserialize;
+    use serde_json::json;
+
+    use super::dynamic_tool;
+
+    struct EchoTool;
+
+    #[derive(Deserialize)]
+    struct EchoArgs {
+        value: String,
+    }
+
+    impl Tool for EchoTool {
+        const NAME: &'static str = "echo";
+
+        type Args = EchoArgs;
+        type Output = String;
+        type Error = ToolExecutionError;
+
+        fn description(&self) -> String {
+            "Return the supplied value.".into()
+        }
+
+        fn parameters(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": { "value": { "type": "string" } },
+                "required": ["value"]
+            })
+        }
+
+        async fn call(
+            &self,
+            _context: &mut ToolContext,
+            args: Self::Args,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(args.value)
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_tool_adapter_preserves_definition_and_execution() {
+        let tool = dynamic_tool(EchoTool);
+
+        assert_eq!(tool.name(), "echo");
+        assert_eq!(tool.definition().parameters["required"], json!(["value"]));
+        assert_eq!(
+            tool.run(json!({ "value": "hello" }))
+                .await
+                .unwrap()
+                .as_text(),
+            Some("hello")
+        );
+    }
+}

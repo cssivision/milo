@@ -24,8 +24,8 @@ use crate::{
     agent::{
         profile::{Profile, ProfileStore},
         tools::{
-            PatchTool, ProfileTool, ReadFileTool, SearchFilesTool, TerminalTool, ToolContext,
-            WriteFileTool,
+            CurrentTimeTool, FileToolset, ProfileToolset, TerminalToolset, ToolContext,
+            ToolRegistration, dynamic_tool,
         },
     },
     config::{AgentConfig, ModelConfig, ReasoningEffort, SandboxConfig},
@@ -43,6 +43,7 @@ pub struct RigAgent<S: ProfileStore> {
     settings: AgentConfig,
     sandbox: Arc<dyn SandboxBackend>,
     profile_store: Arc<S>,
+    tool_registrations: Arc<[ToolRegistration]>,
     conversation_store: DirStore,
     compaction: Option<CompactionPolicy>,
 }
@@ -81,6 +82,7 @@ impl<S: ProfileStore> Clone for RigAgent<S> {
             settings: self.settings.clone(),
             sandbox: self.sandbox.clone(),
             profile_store: self.profile_store.clone(),
+            tool_registrations: self.tool_registrations.clone(),
             conversation_store: self.conversation_store.clone(),
             compaction: self.compaction,
         }
@@ -181,9 +183,35 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             settings,
             sandbox: registry.build(sandbox)?,
             profile_store: Arc::new(profile_store),
+            tool_registrations: Arc::from([
+                ToolRegistration::tool(dynamic_tool(CurrentTimeTool)),
+                ToolRegistration::toolset(ProfileToolset),
+                ToolRegistration::toolset(FileToolset),
+                ToolRegistration::toolset(TerminalToolset),
+            ]),
             conversation_store,
             compaction,
         })
+    }
+
+    /// Replace the default tool registrations.
+    ///
+    /// A registration can be an individual runtime tool or a request-scoped
+    /// toolset. Toolsets are expanded when a message is processed.
+    pub fn with_tool_registrations(
+        mut self,
+        registrations: impl IntoIterator<Item = ToolRegistration>,
+    ) -> Self {
+        self.tool_registrations = registrations.into_iter().collect();
+        self
+    }
+
+    /// Add one direct tool or toolset while retaining existing registrations.
+    pub fn with_tool_registration(mut self, registration: ToolRegistration) -> Self {
+        let mut registrations = self.tool_registrations.as_ref().to_vec();
+        registrations.push(registration);
+        self.tool_registrations = registrations.into();
+        self
     }
 
     fn system_prompt(&self, profile: &Profile) -> String {
@@ -281,7 +309,17 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
             let profile_key = profile_key(message.channel_type, sender_id);
             let system_prompt = agent.system_prompt_for(&profile_key).await?;
             let context = user_content(&message)?;
-            let tool_context = ToolContext::new(agent.sandbox.clone(), session_key.clone())?;
+            let tool_context = ToolContext::new(
+                agent.sandbox.clone(),
+                session_key.clone(),
+                agent.profile_store.clone(),
+                profile_key,
+            )?;
+            let tools = agent
+                .tool_registrations
+                .iter()
+                .flat_map(|registration| registration.expand(&tool_context))
+                .collect();
             let rig_agent = AgentBuilder::new(agent.client.chat(&agent.model_name))
                 .name("milo")
                 .preamble(system_prompt)
@@ -289,15 +327,7 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                     agent.reasoning_effort,
                 )))
                 .memory(agent.conversation_store.clone())
-                .tool(ProfileTool::new(
-                    agent.profile_store.clone(),
-                    profile_key,
-                ))
-                .tool(ReadFileTool::new(tool_context.clone()))
-                .tool(WriteFileTool::new(tool_context.clone()))
-                .tool(PatchTool::new(tool_context.clone()))
-                .tool(SearchFilesTool::new(tool_context.clone()))
-                .tool(TerminalTool::new(tool_context))
+                .dynamic_tools(tools)
                 .default_max_turns(2)
                 .build();
             let mut stream = rig_agent

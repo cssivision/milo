@@ -7,14 +7,17 @@ use serde_json::json;
 use crate::agent::profile::ProfileStore;
 
 #[derive(Clone)]
-pub struct ProfileTool<S: ProfileStore> {
-    store: Arc<S>,
+pub struct ProfileTool {
+    store: Arc<dyn ProfileStore>,
     profile_key: String,
 }
 
-impl<S: ProfileStore> ProfileTool<S> {
-    pub fn new(store: Arc<S>, profile_key: String) -> Self {
-        Self { store, profile_key }
+impl ProfileTool {
+    pub fn new(store: Arc<dyn ProfileStore>, profile_key: impl Into<String>) -> Self {
+        Self {
+            store,
+            profile_key: profile_key.into(),
+        }
     }
 }
 
@@ -23,7 +26,7 @@ pub struct ProfileToolArgs {
     user_md: String,
 }
 
-impl<S: ProfileStore + 'static> Tool for ProfileTool<S> {
+impl Tool for ProfileTool {
     const NAME: &'static str = "profile";
 
     type Args = ProfileToolArgs;
