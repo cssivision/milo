@@ -6,6 +6,7 @@ mod profile;
 mod read_file;
 mod search_files;
 mod terminal;
+mod todo;
 mod write_file;
 
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub use profile::ProfileTool;
 pub use read_file::ReadFileTool;
 pub use search_files::SearchFilesTool;
 pub use terminal::TerminalTool;
+pub use todo::TodoListTool;
 pub use write_file::WriteFileTool;
 
 /// A request-scoped collection of runtime tools.
@@ -117,6 +119,26 @@ pub struct TerminalToolset;
 impl Toolset for TerminalToolset {
     fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
         vec![dynamic_tool(terminal::TerminalTool::new(context.clone()))]
+    }
+}
+
+/// The built-in toolset for a session-local durable task checklist.
+pub struct TodoToolset {
+    root: std::path::PathBuf,
+}
+
+impl TodoToolset {
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl Toolset for TodoToolset {
+    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
+        vec![dynamic_tool(todo::TodoListTool::new(
+            self.root.clone(),
+            context.session_key().to_string(),
+        ))]
     }
 }
 

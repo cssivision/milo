@@ -24,8 +24,8 @@ use crate::{
     agent::{
         profile::{Profile, ProfileStore},
         tools::{
-            CurrentTimeTool, FileToolset, ProfileToolset, TerminalToolset, ToolContext,
-            ToolRegistration, dynamic_tool,
+            CurrentTimeTool, FileToolset, ProfileToolset, TerminalToolset, TodoToolset,
+            ToolContext, ToolRegistration, dynamic_tool,
         },
     },
     config::{AgentConfig, ModelConfig, ReasoningEffort, SandboxConfig},
@@ -188,6 +188,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
                 ToolRegistration::toolset(ProfileToolset),
                 ToolRegistration::toolset(FileToolset),
                 ToolRegistration::toolset(TerminalToolset),
+                ToolRegistration::toolset(TodoToolset::new(storage_dir.join("todos"))),
             ]),
             conversation_store,
             compaction,

@@ -49,6 +49,11 @@ impl ToolContext {
         self.profile_key.clone()
     }
 
+    /// The stable key that identifies this channel, sender, and conversation.
+    pub fn session_key(&self) -> Arc<str> {
+        self.session_id.clone()
+    }
+
     /// Construct a fresh backend invocation context for one tool call while
     /// retaining the stable identity of its conversation.
     pub fn new_sandbox_invocation(&self) -> SandboxInvocationContext {
