@@ -1,4 +1,5 @@
 use rig::tool::{Tool, ToolContext as RigToolContext, ToolExecutionError};
+use rig_core::tool::{Scope, Touches};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -61,6 +62,12 @@ impl Tool for TerminalTool {
             },
             "required": ["command"]
         })
+    }
+
+    fn footprint(&self, _args: &Self::Args) -> Touches {
+        // Commands can touch arbitrary workspace paths. Terminal is explicitly
+        // configured as a parallel exception, so declare no overlapping scope.
+        Touches::Reads(Scope::Paths(Vec::new()))
     }
 
     async fn call(

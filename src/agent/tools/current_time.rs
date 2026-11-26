@@ -1,6 +1,7 @@
 use chrono::{Local, Utc};
 use chrono_tz::Tz;
 use rig::tool::{Tool, ToolContext, ToolExecutionError};
+use rig_core::tool::Touches;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -38,6 +39,10 @@ impl Tool for CurrentTimeTool {
             },
             "additionalProperties": false
         })
+    }
+
+    fn footprint(&self, _args: &Self::Args) -> Touches {
+        Touches::Independent
     }
 
     async fn call(

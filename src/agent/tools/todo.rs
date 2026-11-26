@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use rig::tool::{Tool, ToolContext as RigToolContext, ToolExecutionError};
+use rig_core::tool::{Scope, Touches};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -19,6 +20,7 @@ const MAX_CONTENT_CHARS: usize = 4_000;
 pub struct TodoListTool {
     root: PathBuf,
     session_key: String,
+    scope: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -94,10 +96,11 @@ impl<'de> Deserialize<'de> for TodoListArgs {
 }
 
 impl TodoListTool {
-    pub fn new(root: PathBuf, session_key: impl Into<String>) -> Self {
+    pub fn new(root: PathBuf, session_key: impl Into<String>, scope: PathBuf) -> Self {
         Self {
             root,
             session_key: session_key.into(),
+            scope,
         }
     }
 
@@ -196,6 +199,10 @@ impl Tool for TodoListTool {
             },
             "additionalProperties": false
         })
+    }
+
+    fn footprint(&self, _args: &Self::Args) -> Touches {
+        Touches::Writes(Scope::Paths(vec![self.scope.clone()]))
     }
 
     async fn call(
@@ -363,8 +370,8 @@ mod tests {
     #[test]
     fn persists_each_session_in_a_distinct_hashed_file() {
         let root = std::env::temp_dir().join(format!("milo-todo-test-{}", Uuid::new_v4()));
-        let first = TodoListTool::new(root.clone(), "http:alice:one");
-        let second = TodoListTool::new(root.clone(), "http:alice:two");
+        let first = TodoListTool::new(root.clone(), "http:alice:one", "/scope/one".into());
+        let second = TodoListTool::new(root.clone(), "http:alice:two", "/scope/two".into());
         first
             .save(&[item("one", "first", TodoStatus::Pending, None)])
             .unwrap();
@@ -372,7 +379,7 @@ mod tests {
         assert_eq!(first.load().unwrap().len(), 1);
         assert!(second.load().unwrap().is_empty());
         assert_eq!(
-            TodoListTool::new(root.clone(), "http:alice:one")
+            TodoListTool::new(root.clone(), "http:alice:one", "/scope/one".into())
                 .load()
                 .unwrap()
                 .len(),
@@ -384,7 +391,7 @@ mod tests {
     #[test]
     fn failed_save_keeps_the_previous_file_intact() {
         let root = std::env::temp_dir().join(format!("milo-todo-test-{}", Uuid::new_v4()));
-        let tool = TodoListTool::new(root.clone(), "session");
+        let tool = TodoListTool::new(root.clone(), "session", "/scope/session".into());
         fs::create_dir_all(&root).unwrap();
         fs::create_dir(tool.path()).unwrap();
         assert!(

@@ -12,6 +12,7 @@ mod write_file;
 use std::sync::Arc;
 
 use rig::{
+    agent::AgentBuilder,
     message::ToolName,
     tool::{DynamicTool, IntoToolOutput, Tool, ToolExecutionError},
 };
@@ -31,7 +32,7 @@ pub use write_file::WriteFileTool;
 /// Toolsets receive host-provided dependencies through [`ToolContext`], so a
 /// custom implementation can choose its tools per conversation.
 pub trait Toolset: Send + Sync {
-    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool>;
+    fn register(&self, builder: AgentBuilder, context: &ToolContext) -> AgentBuilder;
 }
 
 /// A registration accepted by an agent: either one direct tool or a toolset
@@ -51,10 +52,10 @@ impl ToolRegistration {
         Self::Toolset(Arc::new(toolset))
     }
 
-    pub fn expand(&self, context: &ToolContext) -> Vec<DynamicTool> {
+    pub fn register(&self, builder: AgentBuilder, context: &ToolContext) -> AgentBuilder {
         match self {
-            Self::Tool(tool) => vec![tool.clone()],
-            Self::Toolset(toolset) => toolset.tools(context),
+            Self::Tool(tool) => builder.dynamic_tool(tool.clone()),
+            Self::Toolset(toolset) => toolset.register(builder, context),
         }
     }
 }
@@ -91,11 +92,11 @@ where
 pub struct ProfileToolset;
 
 impl Toolset for ProfileToolset {
-    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
-        vec![dynamic_tool(profile::ProfileTool::new(
+    fn register(&self, builder: AgentBuilder, context: &ToolContext) -> AgentBuilder {
+        builder.tool(profile::ProfileTool::new(
             context.profile_store(),
-            context.profile_key().to_string(),
-        ))]
+            context.clone(),
+        ))
     }
 }
 
@@ -103,13 +104,12 @@ impl Toolset for ProfileToolset {
 pub struct FileToolset;
 
 impl Toolset for FileToolset {
-    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
-        vec![
-            dynamic_tool(read_file::ReadFileTool::new(context.clone())),
-            dynamic_tool(write_file::WriteFileTool::new(context.clone())),
-            dynamic_tool(patch::PatchTool::new(context.clone())),
-            dynamic_tool(search_files::SearchFilesTool::new(context.clone())),
-        ]
+    fn register(&self, builder: AgentBuilder, context: &ToolContext) -> AgentBuilder {
+        builder
+            .tool(read_file::ReadFileTool::new(context.clone()))
+            .tool(write_file::WriteFileTool::new(context.clone()))
+            .tool(patch::PatchTool::new(context.clone()))
+            .tool(search_files::SearchFilesTool::new(context.clone()))
     }
 }
 
@@ -117,8 +117,8 @@ impl Toolset for FileToolset {
 pub struct TerminalToolset;
 
 impl Toolset for TerminalToolset {
-    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
-        vec![dynamic_tool(terminal::TerminalTool::new(context.clone()))]
+    fn register(&self, builder: AgentBuilder, context: &ToolContext) -> AgentBuilder {
+        builder.tool(terminal::TerminalTool::new(context.clone()))
     }
 }
 
@@ -134,11 +134,21 @@ impl TodoToolset {
 }
 
 impl Toolset for TodoToolset {
-    fn tools(&self, context: &ToolContext) -> Vec<DynamicTool> {
-        vec![dynamic_tool(todo::TodoListTool::new(
+    fn register(&self, builder: AgentBuilder, context: &ToolContext) -> AgentBuilder {
+        builder.tool(todo::TodoListTool::new(
             self.root.clone(),
             context.session_key().to_string(),
-        ))]
+            context.todo_scope(),
+        ))
+    }
+}
+
+/// The built-in toolset that reports the current time.
+pub struct CurrentTimeToolset;
+
+impl Toolset for CurrentTimeToolset {
+    fn register(&self, builder: AgentBuilder, _context: &ToolContext) -> AgentBuilder {
+        builder.tool(current_time::CurrentTimeTool)
     }
 }
 

@@ -41,6 +41,10 @@ max_history_messages = 12
 # compression_threshold_percent = 0.50
 # Maximum background compression attempts after one response. Defaults to 3.
 max_compression_attempts = 3
+# Maximum same-turn tool calls that may run concurrently. Defaults to 16.
+# Built-in tools with overlapping write paths still run in call order. Terminal
+# is intentionally an exception and may run concurrently with other tools.
+max_parallel_tool_calls = 16
 
 [sandbox]
 # Selects a registered sandbox backend. Milo includes "local".

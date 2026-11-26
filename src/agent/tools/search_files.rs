@@ -1,4 +1,5 @@
 use rig::tool::{Tool, ToolContext as RigToolContext, ToolExecutionError};
+use rig_core::tool::{Scope, Touches};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -70,6 +71,13 @@ impl Tool for SearchFilesTool {
             },
             "required": ["pattern"]
         })
+    }
+
+    fn footprint(&self, args: &Self::Args) -> Touches {
+        let path = args.path.as_deref().unwrap_or(".");
+        validate_path(Self::NAME, path)
+            .map(|path| Touches::Reads(Scope::Paths(vec![self.context.workspace_scope(path)])))
+            .unwrap_or_default()
     }
 
     async fn call(

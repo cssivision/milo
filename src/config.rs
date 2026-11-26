@@ -76,6 +76,8 @@ pub struct AgentConfig {
     pub compression_threshold_percent: Option<f64>,
     #[serde(default = "defaults::max_compression_attempts")]
     pub max_compression_attempts: usize,
+    #[serde(default = "defaults::max_parallel_tool_calls")]
+    pub max_parallel_tool_calls: usize,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -160,6 +162,9 @@ impl Config {
         if self.agent.max_compression_attempts == 0 {
             bail!("agent.max_compression_attempts must be greater than zero");
         }
+        if self.agent.max_parallel_tool_calls == 0 {
+            bail!("agent.max_parallel_tool_calls must be greater than zero");
+        }
         if self.storage_dir.as_os_str().is_empty() {
             bail!("storage_dir cannot be empty");
         }
@@ -199,6 +204,7 @@ impl Default for AgentConfig {
             max_history_messages: defaults::max_history_messages(),
             compression_threshold_percent: None,
             max_compression_attempts: defaults::max_compression_attempts(),
+            max_parallel_tool_calls: defaults::max_parallel_tool_calls(),
         }
     }
 }
@@ -273,6 +279,7 @@ mod defaults {
     const MAX_HISTORY_MESSAGES: usize = 12;
     const COMPRESSION_THRESHOLD_PERCENT: f64 = 0.5;
     const MAX_COMPRESSION_ATTEMPTS: usize = 3;
+    const MAX_PARALLEL_TOOL_CALLS: usize = 16;
     const LOG_LEVEL: &str = "info";
     const STORAGE_DIR: &str = ".milo";
     const PROFILE_DIR: &str = ".milo/profile";
@@ -308,6 +315,10 @@ mod defaults {
 
     pub(super) const fn max_compression_attempts() -> usize {
         MAX_COMPRESSION_ATTEMPTS
+    }
+
+    pub(super) const fn max_parallel_tool_calls() -> usize {
+        MAX_PARALLEL_TOOL_CALLS
     }
 
     pub(super) fn log_level() -> String {

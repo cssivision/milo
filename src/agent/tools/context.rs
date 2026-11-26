@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 
 use crate::{
     agent::profile::ProfileStore,
@@ -54,10 +55,31 @@ impl ToolContext {
         self.session_id.clone()
     }
 
+    /// A stable virtual absolute path used only for Rig footprint comparison.
+    pub fn workspace_scope(&self, path: impl AsRef<std::path::Path>) -> PathBuf {
+        scope_root("workspace", &self.session_id).join(path)
+    }
+
+    pub fn profile_scope(&self) -> PathBuf {
+        scope_root("profile", &self.profile_key)
+    }
+
+    pub fn todo_scope(&self) -> PathBuf {
+        scope_root("todo", &self.session_id)
+    }
+
     /// Construct a fresh backend invocation context for one tool call while
     /// retaining the stable identity of its conversation.
     pub fn new_sandbox_invocation(&self) -> SandboxInvocationContext {
         SandboxInvocationContext::new(self.session_id.clone())
             .expect("ToolContext validates its session identity at construction")
     }
+}
+
+fn scope_root(kind: &str, key: &str) -> PathBuf {
+    let key = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    PathBuf::from("/milo-tool-scope").join(kind).join(key)
 }

@@ -4248,6 +4248,7 @@ dependencies = [
  "mime_guess",
  "reqwest 0.13.5",
  "rig",
+ "rig-core",
  "rig-memory",
  "serde",
  "serde_json",

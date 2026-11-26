@@ -1,5 +1,6 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rig::tool::{Tool, ToolContext as RigToolContext, ToolExecutionError};
+use rig_core::tool::{Scope, Touches};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -50,6 +51,12 @@ impl Tool for WriteFileTool {
             },
             "required": ["path", "content"]
         })
+    }
+
+    fn footprint(&self, args: &Self::Args) -> Touches {
+        validate_path(Self::NAME, &args.path)
+            .map(|path| Touches::Writes(Scope::Paths(vec![self.context.workspace_scope(path)])))
+            .unwrap_or_default()
     }
 
     async fn call(

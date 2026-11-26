@@ -24,8 +24,8 @@ use crate::{
     agent::{
         profile::{Profile, ProfileStore},
         tools::{
-            CurrentTimeTool, FileToolset, ProfileToolset, TerminalToolset, TodoToolset,
-            ToolContext, ToolRegistration, dynamic_tool,
+            CurrentTimeToolset, FileToolset, ProfileToolset, TerminalToolset, TodoToolset,
+            ToolContext, ToolRegistration,
         },
     },
     config::{AgentConfig, ModelConfig, ReasoningEffort, SandboxConfig},
@@ -184,7 +184,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             sandbox: registry.build(sandbox)?,
             profile_store: Arc::new(profile_store),
             tool_registrations: Arc::from([
-                ToolRegistration::tool(dynamic_tool(CurrentTimeTool)),
+                ToolRegistration::toolset(CurrentTimeToolset),
                 ToolRegistration::toolset(ProfileToolset),
                 ToolRegistration::toolset(FileToolset),
                 ToolRegistration::toolset(TerminalToolset),
@@ -316,24 +316,26 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                 agent.profile_store.clone(),
                 profile_key,
             )?;
-            let tools = agent
-                .tool_registrations
-                .iter()
-                .flat_map(|registration| registration.expand(&tool_context))
-                .collect();
-            let rig_agent = AgentBuilder::new(agent.client.chat(&agent.model_name))
+            let builder = AgentBuilder::new(agent.client.chat(&agent.model_name))
                 .name("milo")
                 .preamble(system_prompt)
                 .options(GenerationOptions::default().reasoning(reasoning(
                     agent.reasoning_effort,
                 )))
-                .memory(agent.conversation_store.clone())
-                .dynamic_tools(tools)
+                .memory(agent.conversation_store.clone());
+            let rig_agent = agent
+                .tool_registrations
+                .iter()
+                .fold(builder, |builder, registration| {
+                    registration.register(builder, &tool_context)
+                })
                 .default_max_turns(2)
                 .build();
             let mut stream = rig_agent
                 .prompt(context)
                 .conversation(session_key.clone())
+                .tool_concurrency(agent.settings.max_parallel_tool_calls)
+                .ordered_by_footprint(true)
                 .stream();
             let mut output = String::new();
 
