@@ -59,7 +59,7 @@ async fn main() -> Result<()> {
         FileProfileStore::new(config.profile_dir),
         config.storage_dir,
     )?;
-    let gateway = GatewayRuntime::new(agent);
+    let gateway = GatewayRuntime::new(agent.clone());
     let mut tasks = tokio::task::JoinSet::new();
 
     info!(
@@ -80,16 +80,17 @@ async fn main() -> Result<()> {
             }
         }
     }
-    tokio::select! {
+    let result = tokio::select! {
         result = tokio::signal::ctrl_c() => {
             result?;
             info!("shutdown signal received");
+            Ok(())
         }
         result = tasks.join_next() => match result {
-            Some(Ok(Err(error))) => return Err(error),
-            Some(Err(error)) => return Err(error.into()),
-            Some(Ok(Ok(()))) | None => return Ok(()),
+            Some(Ok(Err(error))) => Err(error),
+            Some(Err(error)) => Err(error.into()),
+            Some(Ok(Ok(()))) | None => Ok(()),
         },
-    }
-    Ok(())
+    };
+    result
 }

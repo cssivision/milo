@@ -139,12 +139,26 @@ profiles remain in `.milo/profile/<user-hash>/user.md` and `soul.md`.
 The agent can selectively update its current user's `user.md` through the
 `profile` tool; it cannot modify `soul.md`.
 
-### Local Sandbox Tool
+### File Reading and Local Terminal Tools
 
-The optional `[sandbox]` configuration exposes the `sandbox_exec` Tool to the
-Rig Agent. It accepts structured executable paths and arguments, never a shell
-command string. Only entries declared in `[[sandbox.command]]` may run; `*`
-matches exactly one argument and is not shell expansion.
+The optional `[sandbox]` configuration exposes `read_file`, `write_file`,
+`patch`, `search_files`, and `terminal` tools to the Rig Agent. File paths are
+relative to the sandbox workspace; absolute, traversing, and known binary-file
+paths are rejected. `read_file` provides numbered output, an `offset` and
+`limit` (up to 2,000 lines), and continuation markers near 100K characters.
+`write_file` atomically replaces a text file, `patch` makes exact one/all text
+replacements and returns a unified diff, and `search_files` searches text or
+file names with capped results.
+
+Select the sandbox backend with `sandbox.backend`; local settings belong under
+`[sandbox.local]`. The `terminal` tool accepts a shell command string and an
+optional timeout in seconds. It does not apply a terminal-level command policy
+or allowlist; the selected sandbox backend controls execution.
+
+`sandbox.backend = "local"` selects Milo's built-in Linux local backend. The
+backend registry permits applications embedding Milo to register additional
+implementations under their own names; an unregistered backend fails during
+startup rather than falling back to local execution.
 
 The sandbox starts a sibling `milo-sandbox` helper binary. For local
 development, build both binaries before enabling it:
@@ -153,14 +167,14 @@ development, build both binaries before enabling it:
 cargo build --bins
 ```
 
-`source_dir` is mounted as the read-only lower layer of the temporary overlay
-workspace. This lets allowlisted inspection commands such as `git status`,
-`git log`, `git diff`, `ls`, `cat`, and `rg` see the repository while keeping
-all writes in the temporary upper layer. Add each allowed command and argument
-shape as a separate `[[sandbox.command]]` entry.
+`source_dir` is mounted as the read-only lower layer of an overlay workspace.
+Each conversation receives one private upper/work/workspace set, so writes
+from file tools and terminal commands persist across tool calls in that
+conversation only. `source_dir` is never modified. The per-conversation
+workspace is removed when Milo shuts down.
 
 When enabled on Linux, each execution starts in user, mount, PID, IPC, UTS,
-and network namespaces. It uses an ephemeral overlay workspace, Landlock for
+and network namespaces. It uses the isolated overlay workspace, Landlock for
 filesystem restrictions, seccomp for dangerous syscall denial, and a timeout.
 The sandbox has no network and applies CPU, address-space, process-count, and
 output-size limits. If a required kernel feature or setup step fails, execution

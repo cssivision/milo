@@ -23,13 +23,17 @@ use rig_memory::{
 use crate::{
     agent::{
         profile::{Profile, ProfileStore},
-        tools::{ProfileTool, SandboxTool},
+        tools::{
+            PatchTool, ProfileTool, ReadFileTool, SearchFilesTool, TerminalTool, ToolContext,
+            WriteFileTool,
+        },
     },
     config::{AgentConfig, ModelConfig, ReasoningEffort, SandboxConfig},
     gateway::{
         Agent, AgentEvent, AgentStream, Channel, CompletionCallEvent, InboundMessage,
         ToolCallEvent, ToolResultEvent,
     },
+    sandbox::{SandboxBackend, SandboxBackendRegistry},
 };
 
 pub struct RigAgent<S: ProfileStore> {
@@ -37,7 +41,7 @@ pub struct RigAgent<S: ProfileStore> {
     model_name: String,
     reasoning_effort: ReasoningEffort,
     settings: AgentConfig,
-    sandbox: SandboxConfig,
+    sandbox: Arc<dyn SandboxBackend>,
     profile_store: Arc<S>,
     conversation_store: DirStore,
     compaction: Option<CompactionPolicy>,
@@ -144,6 +148,25 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
         profile_store: S,
         storage_dir: PathBuf,
     ) -> Result<Self> {
+        let registry = SandboxBackendRegistry::with_local();
+        Self::with_sandbox_registry(
+            model,
+            settings,
+            sandbox,
+            profile_store,
+            storage_dir,
+            &registry,
+        )
+    }
+
+    pub fn with_sandbox_registry(
+        model: ModelConfig,
+        settings: AgentConfig,
+        sandbox: SandboxConfig,
+        profile_store: S,
+        storage_dir: PathBuf,
+        registry: &SandboxBackendRegistry,
+    ) -> Result<Self> {
         let conversation_store = DirStore::open(storage_dir.join("sessions"))?;
         let compaction = CompactionPolicy::from_config(&model, &settings);
         if compaction.is_none() {
@@ -156,7 +179,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             model_name: model.model,
             reasoning_effort: model.reasoning_effort,
             settings,
-            sandbox,
+            sandbox: registry.build(sandbox)?,
             profile_store: Arc::new(profile_store),
             conversation_store,
             compaction,
@@ -258,6 +281,7 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
             let profile_key = profile_key(message.channel_type, sender_id);
             let system_prompt = agent.system_prompt_for(&profile_key).await?;
             let context = user_content(&message)?;
+            let tool_context = ToolContext::new(agent.sandbox.clone(), session_key.clone())?;
             let rig_agent = AgentBuilder::new(agent.client.chat(&agent.model_name))
                 .name("milo")
                 .preamble(system_prompt)
@@ -269,7 +293,11 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                     agent.profile_store.clone(),
                     profile_key,
                 ))
-                .tool(SandboxTool::new(agent.sandbox.clone()))
+                .tool(ReadFileTool::new(tool_context.clone()))
+                .tool(WriteFileTool::new(tool_context.clone()))
+                .tool(PatchTool::new(tool_context.clone()))
+                .tool(SearchFilesTool::new(tool_context.clone()))
+                .tool(TerminalTool::new(tool_context))
                 .default_max_turns(2)
                 .build();
             let mut stream = rig_agent
