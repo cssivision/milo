@@ -8,8 +8,6 @@ use super::{
     ToolContext,
     file_helpers::{shell_quote, validate_path},
 };
-use crate::sandbox::SandboxRequest;
-
 const FILE_TIMEOUT_SECONDS: u64 = 60;
 const MAX_CONTENT_BYTES: usize = 1_000_000;
 
@@ -71,16 +69,15 @@ impl Tool for WriteFileTool {
             )));
         }
         let command = write_command(&path, &args.content);
+        let request = self
+            .context
+            .sandbox_request(command, Some(FILE_TIMEOUT_SECONDS))
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
         let output = self
             .context
             .sandbox()
-            .execute(
-                &self.context.new_sandbox_invocation(),
-                SandboxRequest {
-                    command,
-                    timeout: Some(FILE_TIMEOUT_SECONDS),
-                },
-            )
+            .execute(&self.context.new_sandbox_invocation(), request)
             .await
             .map_err(|error| ToolExecutionError::other(error.to_string()))?;
         if output.status != Some(0) || output.timed_out {

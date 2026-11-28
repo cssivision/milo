@@ -34,6 +34,9 @@ bearer_token = "replace_with_a_long_random_token"
 api_key = "sk-cee5a3bbf6f249f2b8449529ff293a75"
 base_url = "https://api.deepseek.com"
 model = "deepseek-flash"
+# Whether to enable the model's reasoning mode. Defaults to false.
+enable_reasoning = false
+# Reasoning level used when enable_reasoning is true.
 # off, minimal, low, medium, high, x_high, or max. Defaults to medium.
 reasoning_effort = "medium"
 # Optional. The model context window in tokens. When this and the model metadata are
@@ -41,7 +44,9 @@ reasoning_effort = "medium"
 # context_length = 1_000_000
 
 [agent]
-system_prompt = "You are a helpful assistant. Reply in the user's language and keep answers concise."
+# Optional UTF-8 file whose contents replace src/agent/prompt.rs.
+# Relative paths are resolved from this config file.
+# system_prompt_file = "prompts/system.md"
 # Disable built-in toolsets: current_time, profile, file, terminal, todo.
 # MCP servers use the toolset name mcp:<server_name>.
 # disabled_toolsets = ["terminal", "mcp:github"]
@@ -69,9 +74,13 @@ enabled = false
 workspace_dir = ".milo/sandbox"
 # This directory becomes the read-only lower layer; it is never modified.
 source_dir = "."
+# Maximum wall-clock duration of one sandbox command, in seconds.
 timeout_seconds = 10
+# Maximum combined stdout and stderr captured from one command, in bytes.
 max_output_bytes = 65_536
+# Maximum memory available to a sandbox command, in bytes.
 max_memory_bytes = 268_435_456
+# Maximum processes that one sandbox command may create.
 max_processes = 32
 
 [log]

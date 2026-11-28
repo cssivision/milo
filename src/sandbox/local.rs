@@ -84,6 +84,7 @@ impl Drop for SessionState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ChildSpec {
     command: String,
+    envs: HashMap<String, String>,
     workspace: PathBuf,
     overlay_lower: PathBuf,
     overlay_upper: PathBuf,
@@ -192,8 +193,10 @@ impl LocalSandboxBackend {
         let stderr_path = run_root.join("stderr");
         let stdout = fs::File::create(&stdout_path)?;
         let stderr = fs::File::create(&stderr_path)?;
+        validate_envs(&request.envs)?;
         let spec = ChildSpec {
             command: request.command,
+            envs: request.envs,
             workspace: workspace.workspace.clone(),
             overlay_lower: self.config.source_dir.clone(),
             overlay_upper: workspace.upper.clone(),
@@ -322,9 +325,22 @@ pub fn run_child_from_env() -> Result<()> {
         .arg("-c")
         .arg(&spec.command)
         .env_clear()
+        .envs(&spec.envs)
         .stdin(Stdio::null())
         .exec();
     Err(error).context("exec sandboxed command")
+}
+
+fn validate_envs(envs: &HashMap<String, String>) -> Result<()> {
+    for (name, value) in envs {
+        if name.is_empty() || name.contains('=') || name.contains('\0') {
+            bail!("sandbox environment variable name is invalid: {name:?}");
+        }
+        if value.contains('\0') {
+            bail!("sandbox environment variable {name:?} contains a NUL byte");
+        }
+    }
+    Ok(())
 }
 
 fn sandbox_helper_path() -> Result<PathBuf> {
@@ -591,6 +607,18 @@ mod tests {
             ..default_local_config()
         };
         assert!(validate_config(&config).is_ok());
+    }
+
+    #[test]
+    fn validates_host_provided_environment_variables() {
+        let envs = HashMap::from([("API_TOKEN".to_owned(), "secret".to_owned())]);
+        assert!(validate_envs(&envs).is_ok());
+
+        let invalid_name = HashMap::from([("BAD=NAME".to_owned(), "value".to_owned())]);
+        assert!(validate_envs(&invalid_name).is_err());
+
+        let invalid_value = HashMap::from([("TOKEN".to_owned(), "bad\0value".to_owned())]);
+        assert!(validate_envs(&invalid_value).is_err());
     }
 
     #[test]

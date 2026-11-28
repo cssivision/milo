@@ -7,8 +7,6 @@ use super::{
     ToolContext,
     file_helpers::{MAX_RESULT_CHARS, shell_quote, truncate_chars, validate_path},
 };
-use crate::sandbox::SandboxRequest;
-
 const FILE_TIMEOUT_SECONDS: u64 = 60;
 const DEFAULT_LIMIT: u64 = 100;
 const MAX_LIMIT: u64 = 1_000;
@@ -129,16 +127,15 @@ impl Tool for SearchFilesTool {
                 limit = args.limit,
             )
         };
+        let request = self
+            .context
+            .sandbox_request(command, Some(FILE_TIMEOUT_SECONDS))
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
         let output = self
             .context
             .sandbox()
-            .execute(
-                &self.context.new_sandbox_invocation(),
-                SandboxRequest {
-                    command,
-                    timeout: Some(FILE_TIMEOUT_SECONDS),
-                },
-            )
+            .execute(&self.context.new_sandbox_invocation(), request)
             .await
             .map_err(|error| ToolExecutionError::other(error.to_string()))?;
         if output.timed_out {

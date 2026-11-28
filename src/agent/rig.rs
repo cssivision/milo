@@ -23,6 +23,7 @@ use rig_memory::{
 use crate::{
     agent::{
         profile::{Profile, ProfileStore},
+        prompt::SYSTEM_PROMPT,
         tools::{
             CurrentTimeToolset, FileToolset, McpToolset, ProfileToolset, TerminalToolset,
             TodoToolset, ToolContext, ToolRegistration,
@@ -33,15 +34,17 @@ use crate::{
         Agent, AgentEvent, AgentStream, Channel, CompletionCallEvent, InboundMessage,
         ToolCallEvent, ToolResultEvent,
     },
-    sandbox::{SandboxBackend, SandboxBackendRegistry},
+    sandbox::{SandboxBackend, SandboxBackendRegistry, SandboxEnvProvider},
 };
 
 pub struct RigAgent<S: ProfileStore> {
     client: OpenAI,
     model_name: String,
     reasoning_effort: ReasoningEffort,
+    system_prompt: Arc<str>,
     agent_config: AgentConfig,
     sandbox: Arc<dyn SandboxBackend>,
+    sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
     profile_store: Arc<S>,
     tool_registrations: Arc<[ToolRegistration]>,
     conversation_store: DirStore,
@@ -88,8 +91,10 @@ impl<S: ProfileStore> Clone for RigAgent<S> {
             client: self.client.clone(),
             model_name: self.model_name.clone(),
             reasoning_effort: self.reasoning_effort,
+            system_prompt: self.system_prompt.clone(),
             agent_config: self.agent_config.clone(),
             sandbox: self.sandbox.clone(),
+            sandbox_env_provider: self.sandbox_env_provider.clone(),
             profile_store: self.profile_store.clone(),
             tool_registrations: self.tool_registrations.clone(),
             conversation_store: self.conversation_store.clone(),
@@ -161,6 +166,11 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             mcp,
             storage_dir,
         } = config;
+        let system_prompt = match agent_config.system_prompt_file.as_deref() {
+            Some(path) => std::fs::read_to_string(path)
+                .with_context(|| format!("read agent.system_prompt_file {}", path.display()))?,
+            None => SYSTEM_PROMPT.to_owned(),
+        };
         let conversation_store = DirStore::open(storage_dir.join("sessions"))?;
         let compaction = CompactionPolicy::from_config(&model, &agent_config);
         if compaction.is_none() {
@@ -187,9 +197,15 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
                 .with_base_url(&model.base_url)
                 .client(),
             model_name: model.model,
-            reasoning_effort: model.reasoning_effort,
+            reasoning_effort: if model.enable_reasoning {
+                model.reasoning_effort
+            } else {
+                ReasoningEffort::Off
+            },
+            system_prompt: system_prompt.into(),
             agent_config,
             sandbox: registry.build(sandbox)?,
+            sandbox_env_provider: None,
             profile_store: Arc::new(profile_store),
             tool_registrations: tool_registrations.into(),
             conversation_store,
@@ -217,8 +233,17 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
         self
     }
 
+    /// Resolve host-provided environment variables for every sandbox command.
+    pub fn with_sandbox_env_provider(
+        mut self,
+        provider: impl SandboxEnvProvider + 'static,
+    ) -> Self {
+        self.sandbox_env_provider = Some(Arc::new(provider));
+        self
+    }
+
     fn system_prompt(&self, profile: &Profile) -> String {
-        let mut prompt = self.agent_config.system_prompt.clone();
+        let mut prompt = self.system_prompt.to_string();
         if !profile.soul_md.is_empty() {
             prompt.push_str("\n\nSoul:\n");
             prompt.push_str(&profile.soul_md);
@@ -317,6 +342,7 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                 session_key.clone(),
                 agent.profile_store.clone(),
                 profile_key,
+                agent.sandbox_env_provider.clone(),
             )?;
             let disabled_toolsets = agent
                 .agent_config
@@ -327,9 +353,11 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
             let builder = AgentBuilder::new(agent.client.chat(&agent.model_name))
                 .name("milo")
                 .preamble(system_prompt)
-                .options(GenerationOptions::default().reasoning(reasoning(
-                    agent.reasoning_effort,
-                )))
+                .options(
+                    GenerationOptions::default()
+                        .reasoning(reasoning(agent.reasoning_effort))
+                        .parallel_tool_calls(true),
+                )
                 .memory(agent.conversation_store.clone());
             let mut builder = builder;
             for registration in agent.tool_registrations.iter() {
@@ -514,6 +542,7 @@ mod tests {
             api_key: "key".into(),
             base_url: "https://example.com/v1".into(),
             model: "test".into(),
+            enable_reasoning: false,
             reasoning_effort: ReasoningEffort::Medium,
             context_length: Some(1_000),
         };
@@ -533,6 +562,7 @@ mod tests {
             api_key: "key".into(),
             base_url: "https://example.com/v1".into(),
             model: "test".into(),
+            enable_reasoning: false,
             reasoning_effort: ReasoningEffort::Medium,
             context_length: None,
         };

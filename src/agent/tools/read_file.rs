@@ -5,8 +5,6 @@ use serde_json::json;
 
 use super::context::ToolContext;
 use super::file_helpers::{MAX_RESULT_CHARS, shell_quote, truncate_chars, validate_path};
-use crate::sandbox::SandboxRequest;
-
 const DEFAULT_READ_LIMIT: u64 = 2_000;
 const MAX_READ_LINES: u64 = 2_000;
 const FILE_TIMEOUT_SECONDS: u64 = 60;
@@ -112,16 +110,18 @@ impl Tool for ReadFileTool {
             .checked_add(args.limit - 1)
             .ok_or_else(|| ToolExecutionError::other("offset and limit exceed supported range"))?;
         let invocation = self.context.new_sandbox_invocation();
+        let request = self
+            .context
+            .sandbox_request(
+                format!("sed -n {},{}p -- {}", args.offset, end, shell_quote(&path)),
+                Some(FILE_TIMEOUT_SECONDS),
+            )
+            .await
+            .map_err(tool_error)?;
         let output = self
             .context
             .sandbox()
-            .execute(
-                &invocation,
-                SandboxRequest {
-                    command: format!("sed -n {},{}p -- {}", args.offset, end, shell_quote(&path)),
-                    timeout: Some(FILE_TIMEOUT_SECONDS),
-                },
-            )
+            .execute(&invocation, request)
             .await
             .map_err(tool_error)?;
 

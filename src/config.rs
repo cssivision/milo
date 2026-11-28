@@ -55,6 +55,9 @@ pub struct ModelConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+    /// Enables model reasoning. Disabled by default even when an effort is configured.
+    #[serde(default)]
+    pub enable_reasoning: bool,
     #[serde(default = "defaults::reasoning_effort")]
     pub reasoning_effort: ReasoningEffort,
     #[serde(default)]
@@ -81,8 +84,9 @@ pub struct McpConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentConfig {
-    #[serde(default = "defaults::system_prompt")]
-    pub system_prompt: String,
+    /// Optional UTF-8 file whose contents replace the built-in system prompt.
+    #[serde(default)]
+    pub system_prompt_file: Option<PathBuf>,
     /// Toolset names disabled for every agent request.
     #[serde(default)]
     pub disabled_toolsets: Vec<String>,
@@ -152,6 +156,14 @@ impl Config {
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join(&config.profile_dir);
+        }
+        if let Some(prompt_file) = &mut config.agent.system_prompt_file
+            && prompt_file.is_relative()
+        {
+            *prompt_file = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&*prompt_file);
         }
         config.sandbox.base_dir = path
             .parent()
@@ -235,7 +247,7 @@ impl Config {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            system_prompt: defaults::system_prompt(),
+            system_prompt_file: None,
             disabled_toolsets: vec![],
             compression_threshold_percent: None,
             max_compression_attempts: defaults::max_compression_attempts(),
@@ -331,8 +343,6 @@ mod defaults {
 
     const WECOM_WS_URL: &str = "wss://openws.work.weixin.qq.com";
     const HTTP_LISTEN_ADDR: &str = "127.0.0.1:3000";
-    const SYSTEM_PROMPT: &str =
-        "You are a helpful assistant. Reply in the user's language and keep answers concise.";
     const REASONING_EFFORT: ReasoningEffort = ReasoningEffort::Medium;
     const COMPRESSION_THRESHOLD_PERCENT: f64 = 0.75;
     const MAX_COMPRESSION_ATTEMPTS: usize = 3;
@@ -353,10 +363,6 @@ mod defaults {
 
     pub(super) fn policy() -> AccessPolicy {
         AccessPolicy::Open
-    }
-
-    pub(super) fn system_prompt() -> String {
-        SYSTEM_PROMPT.to_owned()
     }
 
     pub(super) const fn reasoning_effort() -> ReasoningEffort {
@@ -421,6 +427,7 @@ mod tests {
                 api_key: "key".into(),
                 base_url: "https://example.com/v1".into(),
                 model: "model".into(),
+                enable_reasoning: false,
                 reasoning_effort: defaults::reasoning_effort(),
                 context_length: None,
             },
@@ -561,10 +568,32 @@ mod tests {
 
         config.validate().unwrap();
         assert_eq!(config.model.context_length, None);
+        assert!(!config.model.enable_reasoning);
         assert_eq!(config.model.reasoning_effort, ReasoningEffort::Medium);
         assert_eq!(config.agent.compression_threshold_percent(), 0.75);
         assert_eq!(config.agent.max_compression_attempts, 3);
         assert!(config.agent.disabled_toolsets.is_empty());
+    }
+
+    #[test]
+    fn parses_a_system_prompt_file() {
+        let config: Config = toml::from_str(
+            r#"
+                [model]
+                api_key = "key"
+                base_url = "https://example.com/v1"
+                model = "test"
+
+                [agent]
+                system_prompt_file = "prompts/system.md"
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.agent.system_prompt_file,
+            Some(PathBuf::from("prompts/system.md"))
+        );
     }
 
     #[test]

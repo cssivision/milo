@@ -3,13 +3,12 @@ use rig::tool::{Tool, ToolContext as RigToolContext, ToolExecutionError};
 use rig_core::tool::{Scope, Touches};
 use serde::Deserialize;
 use serde_json::json;
+use similar::TextDiff;
 
 use super::{
     ToolContext,
     file_helpers::{shell_quote, truncate_chars, validate_path},
 };
-use crate::sandbox::SandboxRequest;
-
 const FILE_TIMEOUT_SECONDS: u64 = 60;
 const MAX_PATCH_TEXT_BYTES: usize = 1_000_000;
 
@@ -80,61 +79,107 @@ impl Tool for PatchTool {
                 "patch: replacement text exceeds {MAX_PATCH_TEXT_BYTES} bytes"
             )));
         }
-        let command = patch_command(&path, &args.old_string, &args.new_string, args.replace_all);
+        let before = self
+            .context
+            .sandbox_request(
+                format!("cat -- {}", shell_quote(&path)),
+                Some(FILE_TIMEOUT_SECONDS),
+            )
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
         let output = self
             .context
             .sandbox()
-            .execute(
-                &self.context.new_sandbox_invocation(),
-                SandboxRequest {
-                    command,
-                    timeout: Some(FILE_TIMEOUT_SECONDS),
-                },
-            )
+            .execute(&self.context.new_sandbox_invocation(), before)
             .await
             .map_err(|error| ToolExecutionError::other(error.to_string()))?;
         if output.status != Some(0) || output.timed_out {
             return Err(ToolExecutionError::other(format!(
-                "patch: failed{}: {}",
+                "patch: failed to read {path}{}: {}",
                 if output.timed_out { " (timed out)" } else { "" },
                 truncate_chars(output.stderr.trim(), 500)
             )));
         }
-        Ok(if output.stdout.is_empty() {
-            format!("Patched {path}")
+
+        let before = output.stdout;
+        let occurrences = before.match_indices(&args.old_string).count();
+        if occurrences == 0 {
+            return Err(ToolExecutionError::other("patch: old_string was not found"));
+        }
+        if !args.replace_all && occurrences != 1 {
+            return Err(ToolExecutionError::other(format!(
+                "patch: old_string occurs {occurrences} times; use replace_all"
+            )));
+        }
+
+        let after = if args.replace_all {
+            before.replace(&args.old_string, &args.new_string)
         } else {
-            output.stdout
-        })
+            before.replacen(&args.old_string, &args.new_string, 1)
+        };
+        let request = self
+            .context
+            .sandbox_request(
+                atomic_write_command(&path, &after),
+                Some(FILE_TIMEOUT_SECONDS),
+            )
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
+        let output = self
+            .context
+            .sandbox()
+            .execute(&self.context.new_sandbox_invocation(), request)
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
+        if output.status != Some(0) || output.timed_out {
+            return Err(ToolExecutionError::other(format!(
+                "patch: failed to write {path}{}: {}",
+                if output.timed_out { " (timed out)" } else { "" },
+                truncate_chars(output.stderr.trim(), 500)
+            )));
+        }
+
+        let request = self
+            .context
+            .sandbox_request(
+                format!("cat -- {}", shell_quote(&path)),
+                Some(FILE_TIMEOUT_SECONDS),
+            )
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
+        let output = self
+            .context
+            .sandbox()
+            .execute(&self.context.new_sandbox_invocation(), request)
+            .await
+            .map_err(|error| ToolExecutionError::other(error.to_string()))?;
+        if output.status != Some(0) || output.timed_out {
+            return Err(ToolExecutionError::other(format!(
+                "patch: failed to verify {path}{}: {}",
+                if output.timed_out { " (timed out)" } else { "" },
+                truncate_chars(output.stderr.trim(), 500)
+            )));
+        }
+        if output.stdout != after {
+            return Err(ToolExecutionError::other(format!(
+                "patch: verification failed for {path}"
+            )));
+        }
+
+        Ok(TextDiff::from_lines(&before, &after)
+            .unified_diff()
+            .header(&format!("a/{path}"), &format!("b/{path}"))
+            .to_string())
     }
 }
 
-fn patch_command(path: &str, old_string: &str, new_string: &str, replace_all: bool) -> String {
-    let script = r#"import base64,difflib,os,sys,tempfile
-p,old,new,all_ = sys.argv[1:]
-old=base64.b64decode(old).decode()
-new=base64.b64decode(new).decode()
-with open(p, encoding="utf-8", newline="") as f: before=f.read()
-count=before.count(old)
-if count == 0: raise SystemExit("old_string was not found")
-if all_ != "1" and count != 1: raise SystemExit(f"old_string occurs {count} times; use replace_all")
-after=before.replace(old,new) if all_ == "1" else before.replace(old,new,1)
-directory=os.path.dirname(p) or "."
-fd,tmp=tempfile.mkstemp(prefix=".milo-patch.",dir=directory,text=True)
-try:
- with os.fdopen(fd,"w",encoding="utf-8",newline="") as f: f.write(after)
- os.replace(tmp,p)
-except BaseException:
- try: os.unlink(tmp)
- except FileNotFoundError: pass
- raise
-sys.stdout.writelines(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile=p,tofile=p))"#;
+fn atomic_write_command(path: &str, content: &str) -> String {
     format!(
-        "python3 -c {script} {path} {old} {new} {all}",
-        script = shell_quote(script),
+        "set -eu; path={path}; dir=$(dirname -- \"$path\"); \
+         tmp=$(mktemp \"$dir/.milo-patch.XXXXXX\"); trap 'rm -f -- \"$tmp\"' EXIT; \
+         printf %s {content} | base64 -d > \"$tmp\"; mv -f -- \"$tmp\" \"$path\"; trap - EXIT",
         path = shell_quote(path),
-        old = shell_quote(&STANDARD.encode(old_string)),
-        new = shell_quote(&STANDARD.encode(new_string)),
-        all = if replace_all { "1" } else { "0" },
+        content = shell_quote(&STANDARD.encode(content)),
     )
 }
 
@@ -152,11 +197,11 @@ mod tests {
     }
 
     #[test]
-    fn patch_command_uses_exact_base64_arguments_and_unified_diff() {
-        let command = patch_command("a file.txt", "old", "new", true);
-        assert!(command.contains("difflib.unified_diff"));
+    fn writes_a_base64_encoded_temp_file_then_renames_it() {
+        let command = atomic_write_command("a file.txt", "new");
+        assert!(command.contains("mktemp"));
+        assert!(command.contains("mv -f --"));
         assert!(command.contains("'a file.txt'"));
-        assert!(command.contains("b2xk"));
-        assert!(command.ends_with(" 1"));
+        assert!(command.contains("bmV3"));
     }
 }

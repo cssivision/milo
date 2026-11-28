@@ -4,8 +4,6 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::context::ToolContext;
-use crate::sandbox::SandboxRequest;
-
 #[derive(Clone)]
 pub struct TerminalTool {
     context: ToolContext,
@@ -79,16 +77,15 @@ impl Tool for TerminalTool {
             return Err(ToolExecutionError::other("command cannot be empty"));
         }
         let invocation = self.context.new_sandbox_invocation();
+        let request = self
+            .context
+            .sandbox_request(args.command, args.timeout)
+            .await
+            .map_err(tool_error)?;
         let output = self
             .context
             .sandbox()
-            .execute(
-                &invocation,
-                SandboxRequest {
-                    command: args.command,
-                    timeout: args.timeout,
-                },
-            )
+            .execute(&invocation, request)
             .await
             .map_err(tool_error)?;
         serde_json::to_value(output).map_err(|error| ToolExecutionError::other(error.to_string()))

@@ -29,6 +29,20 @@ pub trait SandboxBackend: Send + Sync {
     ) -> Result<SandboxOutput>;
 }
 
+/// Host-provided environment variables for one sandbox command.
+///
+/// The provider is resolved immediately before execution, scoped to a stable
+/// invocation identity and command text. Backends receive only the resulting
+/// map through [`SandboxRequest`].
+#[async_trait]
+pub trait SandboxEnvProvider: Send + Sync {
+    async fn envs(
+        &self,
+        context: &SandboxInvocationContext,
+        command: &str,
+    ) -> Result<HashMap<String, String>>;
+}
+
 /// Stable identity for every tool invocation in one conversation.
 ///
 /// Backends must treat this as opaque host-controlled data. In particular, it
@@ -112,6 +126,9 @@ impl SandboxBackendRegistry {
 pub struct SandboxRequest {
     pub command: String,
     pub timeout: Option<u64>,
+    /// Host-provided variables exposed only to this sandbox command.
+    #[serde(default)]
+    pub envs: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

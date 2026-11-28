@@ -1,11 +1,11 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 use crate::{
     agent::profile::ProfileStore,
-    sandbox::{SandboxBackend, SandboxInvocationContext},
+    sandbox::{SandboxBackend, SandboxEnvProvider, SandboxInvocationContext, SandboxRequest},
 };
 
 /// Host-provided data shared by every tool in one agent conversation.
@@ -19,6 +19,7 @@ pub struct ToolContext {
     session_id: Arc<str>,
     profile_store: Arc<dyn ProfileStore>,
     profile_key: Arc<str>,
+    sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
 }
 
 impl ToolContext {
@@ -27,6 +28,7 @@ impl ToolContext {
         session_id: impl Into<Arc<str>>,
         profile_store: Arc<dyn ProfileStore>,
         profile_key: impl Into<Arc<str>>,
+        sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
     ) -> Result<Self> {
         let session_id = session_id.into();
         SandboxInvocationContext::new(session_id.clone())?;
@@ -35,6 +37,7 @@ impl ToolContext {
             session_id,
             profile_store,
             profile_key: profile_key.into(),
+            sandbox_env_provider,
         })
     }
 
@@ -73,6 +76,26 @@ impl ToolContext {
     pub fn new_sandbox_invocation(&self) -> SandboxInvocationContext {
         SandboxInvocationContext::new(self.session_id.clone())
             .expect("ToolContext validates its session identity at construction")
+    }
+
+    /// Resolve host-provided variables for one command and create its sandbox
+    /// request. All built-in sandbox tools use this path.
+    pub async fn sandbox_request(
+        &self,
+        command: impl Into<String>,
+        timeout: Option<u64>,
+    ) -> Result<SandboxRequest> {
+        let command = command.into();
+        let invocation = self.new_sandbox_invocation();
+        let envs = match &self.sandbox_env_provider {
+            Some(provider) => provider.envs(&invocation, &command).await?,
+            None => HashMap::new(),
+        };
+        Ok(SandboxRequest {
+            command,
+            timeout,
+            envs,
+        })
     }
 }
 
