@@ -1,4 +1,5 @@
 pub(crate) const MAX_RESULT_CHARS: usize = 100_000;
+const SKILL_MIRROR_ROOT: &str = ".milo/skills";
 
 const BINARY_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".zip", ".tar", ".gz", ".tgz",
@@ -16,6 +17,12 @@ pub(crate) fn validate_path(tool: &str, path: &str) -> Result<String, String> {
     if path.split('/').any(|component| component == "..") {
         return Err(format!(
             "{tool}: path must not traverse outside the workspace"
+        ));
+    }
+    let skill_path = path.trim_start_matches("./");
+    if skill_path == SKILL_MIRROR_ROOT || skill_path.starts_with(&format!("{SKILL_MIRROR_ROOT}/")) {
+        return Err(format!(
+            "{tool}: {path:?} is managed by skill_view and skill_manage"
         ));
     }
     if BINARY_EXTENSIONS
@@ -47,6 +54,8 @@ mod tests {
         );
         assert!(validate_path("read_file", "../secret").is_err());
         assert!(validate_path("read_file", "image.PNG").is_err());
+        assert!(validate_path("read_file", ".milo/skills/example/SKILL.md").is_err());
+        assert!(validate_path("read_file", "./.milo/skills/example/SKILL.md").is_err());
         assert_eq!(shell_quote("it's.rs"), "'it'\"'\"'s.rs'");
     }
 }

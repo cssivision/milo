@@ -4,8 +4,10 @@ use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    agent::profile::ProfileStore,
-    sandbox::{SandboxBackend, SandboxEnvProvider, SandboxInvocationContext, SandboxRequest},
+    agent::{profile::ProfileStore, skill::SkillStore},
+    sandbox::{
+        SandboxBackend, SandboxEnvProvider, SandboxFile, SandboxInvocationContext, SandboxRequest,
+    },
 };
 
 /// Host-provided data shared by every tool in one agent conversation.
@@ -19,6 +21,7 @@ pub struct ToolContext {
     session_id: Arc<str>,
     profile_store: Arc<dyn ProfileStore>,
     profile_key: Arc<str>,
+    skill_store: Arc<dyn SkillStore>,
     sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
 }
 
@@ -28,6 +31,7 @@ impl ToolContext {
         session_id: impl Into<Arc<str>>,
         profile_store: Arc<dyn ProfileStore>,
         profile_key: impl Into<Arc<str>>,
+        skill_store: Arc<dyn SkillStore>,
         sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
     ) -> Result<Self> {
         let session_id = session_id.into();
@@ -37,6 +41,7 @@ impl ToolContext {
             session_id,
             profile_store,
             profile_key: profile_key.into(),
+            skill_store,
             sandbox_env_provider,
         })
     }
@@ -51,6 +56,10 @@ impl ToolContext {
 
     pub fn profile_key(&self) -> Arc<str> {
         self.profile_key.clone()
+    }
+
+    pub fn skill_store(&self) -> Arc<dyn SkillStore> {
+        self.skill_store.clone()
     }
 
     /// The stable key that identifies this channel, sender, and conversation.
@@ -96,6 +105,15 @@ impl ToolContext {
             timeout,
             envs,
         })
+    }
+
+    pub async fn write_sandbox_files(
+        &self,
+        files: std::collections::HashMap<std::path::PathBuf, SandboxFile>,
+    ) -> Result<()> {
+        self.sandbox()
+            .write_files(&self.new_sandbox_invocation(), files)
+            .await
     }
 }
 

@@ -47,7 +47,11 @@ reasoning_effort = "medium"
 # Optional UTF-8 file whose contents replace src/agent/prompt.rs.
 # Relative paths are resolved from this config file.
 # system_prompt_file = "prompts/system.md"
-# Disable built-in toolsets: current_time, profile, file, terminal, todo.
+# Optional shared skill source. Its contents are copied into .milo/skills/global at service
+# startup. Every SKILL.md is in <name>/SKILL.md; profile-specific skills override same-named
+# shared skills.
+# shared_skills_dir = "skills"
+# Disable built-in toolsets: current_time, profile, file, terminal, todo, skills.
 # MCP servers use the toolset name mcp:<server_name>.
 # disabled_toolsets = ["terminal", "mcp:github"]
 # Optional. Compress once a conversation reaches this fraction of its context window.

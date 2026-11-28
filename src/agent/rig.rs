@@ -24,9 +24,10 @@ use crate::{
     agent::{
         profile::{Profile, ProfileStore},
         prompt::SYSTEM_PROMPT,
+        skill::{FileSkillStore, SkillStore, sync_shared_skills},
         tools::{
-            CurrentTimeToolset, FileToolset, McpToolset, ProfileToolset, TerminalToolset,
-            TodoToolset, ToolContext, ToolRegistration,
+            CurrentTimeToolset, FileToolset, McpToolset, ProfileToolset, SkillsToolset,
+            TerminalToolset, TodoToolset, ToolContext, ToolRegistration,
         },
     },
     config::{AgentConfig, McpConfig, ModelConfig, ReasoningEffort, SandboxConfig},
@@ -44,6 +45,7 @@ pub struct RigAgent<S: ProfileStore> {
     system_prompt: Arc<str>,
     agent_config: AgentConfig,
     sandbox: Arc<dyn SandboxBackend>,
+    skill_store: Arc<dyn SkillStore>,
     sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
     profile_store: Arc<S>,
     tool_registrations: Arc<[ToolRegistration]>,
@@ -94,6 +96,7 @@ impl<S: ProfileStore> Clone for RigAgent<S> {
             system_prompt: self.system_prompt.clone(),
             agent_config: self.agent_config.clone(),
             sandbox: self.sandbox.clone(),
+            skill_store: self.skill_store.clone(),
             sandbox_env_provider: self.sandbox_env_provider.clone(),
             profile_store: self.profile_store.clone(),
             tool_registrations: self.tool_registrations.clone(),
@@ -171,6 +174,14 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
                 .with_context(|| format!("read agent.system_prompt_file {}", path.display()))?,
             None => SYSTEM_PROMPT.to_owned(),
         };
+        let skills_root = storage_dir.join("skills");
+        let shared_skills_root = skills_root.join("global");
+        let profile_skills_root = skills_root.join("profiles");
+        if let Some(source) = agent_config.shared_skills_dir.as_deref() {
+            sync_shared_skills(source, &shared_skills_root)?;
+        }
+        let skill_store: Arc<dyn SkillStore> =
+            Arc::new(FileSkillStore::new(shared_skills_root, profile_skills_root));
         let conversation_store = DirStore::open(storage_dir.join("sessions"))?;
         let compaction = CompactionPolicy::from_config(&model, &agent_config);
         if compaction.is_none() {
@@ -182,6 +193,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             ToolRegistration::toolset(FileToolset),
             ToolRegistration::toolset(TerminalToolset),
             ToolRegistration::toolset(TodoToolset::new(storage_dir.join("todos"))),
+            ToolRegistration::toolset(SkillsToolset),
         ];
         for config in mcp {
             let name = config.name.clone();
@@ -205,6 +217,7 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
             system_prompt: system_prompt.into(),
             agent_config,
             sandbox: registry.build(sandbox)?,
+            skill_store,
             sandbox_env_provider: None,
             profile_store: Arc::new(profile_store),
             tool_registrations: tool_registrations.into(),
@@ -342,6 +355,7 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
                 session_key.clone(),
                 agent.profile_store.clone(),
                 profile_key,
+                agent.skill_store.clone(),
                 agent.sandbox_env_provider.clone(),
             )?;
             let disabled_toolsets = agent

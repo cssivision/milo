@@ -87,6 +87,9 @@ pub struct AgentConfig {
     /// Optional UTF-8 file whose contents replace the built-in system prompt.
     #[serde(default)]
     pub system_prompt_file: Option<PathBuf>,
+    /// Optional source directory copied to the local shared-skill mirror at startup.
+    #[serde(default)]
+    pub shared_skills_dir: Option<PathBuf>,
     /// Toolset names disabled for every agent request.
     #[serde(default)]
     pub disabled_toolsets: Vec<String>,
@@ -164,6 +167,14 @@ impl Config {
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join(&*prompt_file);
+        }
+        if let Some(skills_dir) = &mut config.agent.shared_skills_dir
+            && skills_dir.is_relative()
+        {
+            *skills_dir = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&*skills_dir);
         }
         config.sandbox.base_dir = path
             .parent()
@@ -248,6 +259,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             system_prompt_file: None,
+            shared_skills_dir: None,
             disabled_toolsets: vec![],
             compression_threshold_percent: None,
             max_compression_attempts: defaults::max_compression_attempts(),
@@ -576,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_a_system_prompt_file() {
+    fn parses_agent_file_paths() {
         let config: Config = toml::from_str(
             r#"
                 [model]
@@ -586,6 +598,7 @@ mod tests {
 
                 [agent]
                 system_prompt_file = "prompts/system.md"
+                shared_skills_dir = "skills"
             "#,
         )
         .unwrap();
@@ -593,6 +606,10 @@ mod tests {
         assert_eq!(
             config.agent.system_prompt_file,
             Some(PathBuf::from("prompts/system.md"))
+        );
+        assert_eq!(
+            config.agent.shared_skills_dir,
+            Some(PathBuf::from("skills"))
         );
     }
 

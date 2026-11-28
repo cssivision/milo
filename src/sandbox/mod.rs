@@ -27,6 +27,18 @@ pub trait SandboxBackend: Send + Sync {
         context: &SandboxInvocationContext,
         request: SandboxRequest,
     ) -> Result<SandboxOutput>;
+
+    /// Materialize trusted host-owned files at relative paths in one session workspace.
+    async fn write_files(
+        &self,
+        _context: &SandboxInvocationContext,
+        _files: HashMap<PathBuf, SandboxFile>,
+    ) -> Result<()> {
+        bail!(
+            "sandbox backend {} does not support workspace file writes",
+            self.name()
+        )
+    }
 }
 
 /// Host-provided environment variables for one sandbox command.
@@ -137,6 +149,13 @@ pub struct SandboxOutput {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// A host-owned file to materialize in a sandbox workspace.
+#[derive(Debug, Clone)]
+pub struct SandboxFile {
+    pub content: Vec<u8>,
+    pub executable: bool,
 }
 
 #[cfg(test)]

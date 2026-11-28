@@ -26,8 +26,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::sandbox::{
-    SandboxBackend, SandboxBackendConfig, SandboxBackendRegistry, SandboxInvocationContext,
-    SandboxOutput, SandboxRequest,
+    SandboxBackend, SandboxBackendConfig, SandboxBackendRegistry, SandboxFile,
+    SandboxInvocationContext, SandboxOutput, SandboxRequest,
 };
 
 const CHILD_SPEC_ENV: &str = "MILO_SANDBOX_CHILD_SPEC";
@@ -293,6 +293,50 @@ impl SandboxBackend for LocalSandboxBackend {
     ) -> Result<SandboxOutput> {
         LocalSandboxBackend::execute(self, context, request).await
     }
+
+    async fn write_files(
+        &self,
+        context: &SandboxInvocationContext,
+        files: HashMap<PathBuf, SandboxFile>,
+    ) -> Result<()> {
+        if !self.config.enabled {
+            bail!("sandbox is disabled");
+        }
+        let workspace = self.workspace_for(context.session_id())?;
+        let _lock = workspace.execution_lock.clone().lock_owned().await;
+        for (path, file) in files {
+            write_workspace_file(&workspace.upper, &path, &file)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_workspace_file(root: &Path, path: &Path, file: &SandboxFile) -> Result<()> {
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        bail!(
+            "sandbox workspace path must be a non-empty relative path: {}",
+            path.display()
+        );
+    }
+    let target = root.join(path);
+    let parent = target
+        .parent()
+        .context("sandbox workspace file has no parent")?;
+    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    let temporary = parent.join(format!(".milo-write-{}", Uuid::new_v4()));
+    fs::write(&temporary, &file.content)
+        .with_context(|| format!("write sandbox file {}", temporary.display()))?;
+    let mut permissions = fs::metadata(&temporary)?.permissions();
+    use std::os::unix::fs::PermissionsExt;
+    permissions.set_mode(if file.executable { 0o700 } else { 0o600 });
+    fs::set_permissions(&temporary, permissions)?;
+    fs::rename(&temporary, &target)
+        .with_context(|| format!("replace sandbox file {}", target.display()))
 }
 
 fn kill_process_group(pid: u32) -> Result<()> {
@@ -598,6 +642,7 @@ mod defaults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn accepts_enabled_config_without_command_allowlist() {
@@ -695,6 +740,48 @@ mod tests {
             !first_root.exists(),
             "backend shutdown removes session workspace"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn materializes_files_in_only_the_target_session_workspace() {
+        let root = std::env::temp_dir().join(format!("milo-sandbox-files-{}", Uuid::new_v4()));
+        let backend = LocalSandboxBackend::new(LocalSandboxConfig {
+            enabled: true,
+            source_dir: root.join("source"),
+            workspace_dir: root.join("workspaces"),
+            ..default_local_config()
+        });
+        let first = SandboxInvocationContext::new("Http:alice:first").unwrap();
+        let other = SandboxInvocationContext::new("Http:alice:second").unwrap();
+        backend
+            .write_files(
+                &first,
+                HashMap::from([(
+                    PathBuf::from(".milo/skills/demo/bin/run"),
+                    SandboxFile {
+                        content: b"#!/bin/sh\n".to_vec(),
+                        executable: true,
+                    },
+                )]),
+            )
+            .await
+            .unwrap();
+
+        let first_workspace = backend.workspace_for(first.session_id()).unwrap();
+        let other_workspace = backend.workspace_for(other.session_id()).unwrap();
+        let file = first_workspace.upper.join(".milo/skills/demo/bin/run");
+        assert_eq!(fs::read(&file).unwrap(), b"#!/bin/sh\n");
+        assert_ne!(fs::metadata(file).unwrap().permissions().mode() & 0o111, 0);
+        assert!(
+            !other_workspace
+                .upper
+                .join(".milo/skills/demo/bin/run")
+                .exists()
+        );
+        drop(first_workspace);
+        drop(other_workspace);
+        drop(backend);
         let _ = fs::remove_dir_all(root);
     }
 

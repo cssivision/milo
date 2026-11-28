@@ -37,7 +37,8 @@ impl Tool for TerminalTool {
                 "inspect text files. Foreground only: the call waits for completion and ",
                 "returns immediately when the command finishes. On timeout the process is killed and ",
                 "any captured output is returned. The sandbox has no network; its writable overlay ",
-                "workspace persists for this conversation only and never changes source_dir."
+                "workspace persists for this conversation only and never changes source_dir. Skills loaded ",
+                "with skill_view are available at .milo/skills/<name>/."
             )
             .to_owned()
         } else {
