@@ -9,7 +9,6 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::StreamExt;
-use log::{info, warn};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -57,7 +56,7 @@ pub async fn serve(config: HttpConfig, gateway: GatewayRuntime) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen_addr)
         .await
         .with_context(|| format!("bind HTTP Gateway to {listen_addr}"))?;
-    info!("HTTP Gateway listening on http://{listen_addr}");
+    log::info!("HTTP Gateway listening on http://{listen_addr}");
 
     axum::serve(listener, app)
         .await
@@ -74,7 +73,7 @@ async fn chat_stream(
     Json(request): Json<ChatRequest>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
     if !is_authorized(&headers, &state.bearer_token) {
-        warn!("HTTP Gateway rejected an unauthorized request");
+        log::warn!("HTTP Gateway rejected an unauthorized request");
         return Err(StatusCode::UNAUTHORIZED);
     }
     let message = request.message.trim();
@@ -94,13 +93,13 @@ async fn chat_stream(
     let attachments = resolve_attachments(request.attachments)
         .await
         .map_err(|error| {
-            warn!("HTTP Gateway rejected attachments: {error}");
+            log::warn!("HTTP Gateway rejected attachments: {error}");
             StatusCode::BAD_REQUEST
         })?;
-    info!("HTTP Gateway started a stream: session_id={session_id}");
+    log::info!("HTTP Gateway started a stream: session_id={session_id}");
     let inbound = InboundMessage {
         channel_type: Channel::Http,
-        platform_message_id: Uuid::new_v4().to_string(),
+        platform_message_id: None,
         msg_type: GatewayInboundMessageType::Text,
         text: message.to_owned(),
         attachments,
@@ -113,7 +112,7 @@ async fn chat_stream(
     };
     let outbound_context = (
         inbound.source.chat_id.clone(),
-        Some(inbound.platform_message_id.clone()),
+        inbound.platform_message_id.clone(),
     );
     let stream = state.gateway.dispatch_stream(inbound).map(move |event| {
         let (event_type, msg_type, text, metadata) = match event {
@@ -169,7 +168,6 @@ async fn chat_stream(
         let outbound = GatewayOutboundMessage::event(
             outbound_context.0.clone(),
             outbound_context.1.clone(),
-            event_type,
             msg_type,
             text,
             metadata,

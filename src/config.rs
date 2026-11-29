@@ -87,6 +87,9 @@ pub struct AgentConfig {
     /// Optional UTF-8 file whose contents replace the built-in system prompt.
     #[serde(default)]
     pub system_prompt_file: Option<PathBuf>,
+    /// Optional directory whose SOUL.md and USER.md seed missing personal profile files.
+    #[serde(default)]
+    pub profile_path: Option<PathBuf>,
     /// Optional source directory copied to the local shared-skill mirror at startup.
     #[serde(default)]
     pub shared_skills_dir: Option<PathBuf>,
@@ -101,6 +104,9 @@ pub struct AgentConfig {
     pub max_turns: usize,
     #[serde(default = "defaults::max_parallel_tool_calls")]
     pub max_parallel_tool_calls: usize,
+    /// Total wall-clock timeout for one agent run.
+    #[serde(default = "defaults::run_timeout_seconds")]
+    pub run_timeout_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -168,6 +174,14 @@ impl Config {
                 .unwrap_or_else(|| Path::new("."))
                 .join(&*prompt_file);
         }
+        if let Some(profile_path) = &mut config.agent.profile_path
+            && profile_path.is_relative()
+        {
+            *profile_path = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&*profile_path);
+        }
         if let Some(skills_dir) = &mut config.agent.shared_skills_dir
             && skills_dir.is_relative()
         {
@@ -206,6 +220,9 @@ impl Config {
         }
         if self.agent.max_parallel_tool_calls == 0 {
             bail!("agent.max_parallel_tool_calls must be greater than zero");
+        }
+        if self.agent.run_timeout_seconds == 0 {
+            bail!("agent.run_timeout_seconds must be greater than zero");
         }
         if let Some(name) = self
             .agent
@@ -259,12 +276,14 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             system_prompt_file: None,
+            profile_path: None,
             shared_skills_dir: None,
             disabled_toolsets: vec![],
             compression_threshold_percent: None,
             max_compression_attempts: defaults::max_compression_attempts(),
             max_turns: defaults::max_turns(),
             max_parallel_tool_calls: defaults::max_parallel_tool_calls(),
+            run_timeout_seconds: defaults::run_timeout_seconds(),
         }
     }
 }
@@ -360,6 +379,7 @@ mod defaults {
     const MAX_COMPRESSION_ATTEMPTS: usize = 3;
     const MAX_TURNS: usize = 99;
     const MAX_PARALLEL_TOOL_CALLS: usize = 16;
+    const RUN_TIMEOUT_SECONDS: u64 = 300;
     const LOG_LEVEL: &str = "info";
     const STORAGE_DIR: &str = ".milo";
     const PROFILE_DIR: &str = ".milo/profile";
@@ -395,6 +415,10 @@ mod defaults {
 
     pub(super) const fn max_parallel_tool_calls() -> usize {
         MAX_PARALLEL_TOOL_CALLS
+    }
+
+    pub(super) const fn run_timeout_seconds() -> u64 {
+        RUN_TIMEOUT_SECONDS
     }
 
     pub(super) fn log_level() -> String {
@@ -478,6 +502,46 @@ mod tests {
         config.validate().unwrap();
         assert!(matches!(&config.gateway[0], GatewayConfig::Wecom(_)));
         assert!(matches!(&config.gateway[1], GatewayConfig::Http(_)));
+    }
+
+    #[test]
+    fn validates_run_timeout() {
+        let config: Config = toml::from_str(
+            r#"
+                [[gateway]]
+                type = "http"
+                bearer_token = "token"
+
+                [model]
+                api_key = "key"
+                base_url = "https://example.com/v1"
+                model = "test"
+
+                [agent]
+                run_timeout_seconds = 30
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.agent.run_timeout_seconds, 30);
+
+        let invalid: Config = toml::from_str(
+            r#"
+                [[gateway]]
+                type = "http"
+                bearer_token = "token"
+
+                [model]
+                api_key = "key"
+                base_url = "https://example.com/v1"
+                model = "test"
+
+                [agent]
+                run_timeout_seconds = 0
+            "#,
+        )
+        .unwrap();
+        assert!(invalid.validate().is_err());
     }
 
     #[test]
@@ -598,6 +662,7 @@ mod tests {
 
                 [agent]
                 system_prompt_file = "prompts/system.md"
+                profile_path = "profiles/default"
                 shared_skills_dir = "skills"
             "#,
         )
@@ -610,6 +675,10 @@ mod tests {
         assert_eq!(
             config.agent.shared_skills_dir,
             Some(PathBuf::from("skills"))
+        );
+        assert_eq!(
+            config.agent.profile_path,
+            Some(PathBuf::from("profiles/default"))
         );
     }
 

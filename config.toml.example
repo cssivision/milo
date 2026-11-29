@@ -47,6 +47,9 @@ reasoning_effort = "medium"
 # Optional UTF-8 file whose contents replace src/agent/prompt.rs.
 # Relative paths are resolved from this config file.
 # system_prompt_file = "prompts/system.md"
+# Profile seed directory. On a user's first profile access, its SOUL.md and USER.md initialize
+# missing personal soul.md and user.md files; existing personal files are unchanged.
+profile_path = "./profile"
 # Optional shared skill source. Its contents are copied into .milo/skills/global at service
 # startup. Every SKILL.md is in <name>/SKILL.md; profile-specific skills override same-named
 # shared skills.
@@ -57,14 +60,17 @@ reasoning_effort = "medium"
 # Optional. Compress once a conversation reaches this fraction of its context window.
 # Defaults to 0.75.
 # compression_threshold_percent = 0.75
-# Maximum background compression attempts after one response. Defaults to 3.
+# Maximum asynchronous compression attempts after a completed response. Defaults to 3.
 max_compression_attempts = 3
-# Maximum model/tool turns for one inbound message. Defaults to 2.
+# Maximum model/tool turns for one inbound message. Defaults to 99.
 max_turns = 99
 # Maximum same-turn tool calls that may run concurrently. Defaults to 16.
 # Built-in tools with overlapping write paths still run in call order. Terminal
 # is intentionally an exception and may run concurrently with other tools.
 max_parallel_tool_calls = 16
+# Total wall-clock limit for one agent run, in seconds. Defaults to 300.
+# Runs for the same user and conversation are serialized; distinct sessions run concurrently.
+run_timeout_seconds = 300
 
 [sandbox]
 # Selects a registered sandbox backend. Milo includes "local".

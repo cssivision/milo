@@ -7,7 +7,6 @@ use std::{collections::HashMap, pin::Pin, sync::Arc};
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{Stream, StreamExt};
-use log::warn;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -62,7 +61,8 @@ pub enum GatewayInboundMessageType {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GatewayInboundMessage {
     pub channel_type: Channel,
-    pub platform_message_id: String,
+    #[serde(default)]
+    pub platform_message_id: Option<String>,
     #[serde(default)]
     pub msg_type: GatewayInboundMessageType,
     pub text: String,
@@ -105,15 +105,10 @@ impl GatewayOutboundMessage {
     pub fn event(
         chat_id: impl Into<String>,
         reply_to_message_id: Option<String>,
-        event_type: GatewayEventType,
         msg_type: GatewayOutboundMessageType,
         text: impl Into<String>,
-        mut metadata: HashMap<String, Value>,
+        metadata: HashMap<String, Value>,
     ) -> Self {
-        metadata.insert(
-            "event".to_owned(),
-            Value::String(event_type.as_str().to_owned()),
-        );
         Self {
             chat_id: chat_id.into(),
             text: text.into(),
@@ -240,7 +235,7 @@ impl GatewayRuntime {
                 match event {
                     Ok(event) => yield Ok(event),
                     Err(error) => {
-                        warn!("agent stream failed: {error}");
+                        log::warn!("agent stream failed: {error}");
                         yield Ok(AgentEvent::Error(
                             "抱歉，暂时无法生成回复，请稍后重试。".to_owned(),
                         ));
@@ -272,7 +267,7 @@ mod tests {
         let gateway = GatewayRuntime::new(EchoAgent);
         let mut stream = gateway.dispatch_stream(InboundMessage {
             channel_type: Channel::Wecom,
-            platform_message_id: "message-1".into(),
+            platform_message_id: Some("message-1".into()),
             msg_type: GatewayInboundMessageType::Text,
             text: "hello".into(),
             attachments: Vec::new(),
@@ -300,17 +295,16 @@ mod tests {
     }
 
     #[test]
-    fn outbound_events_include_their_event_type() {
+    fn outbound_events_do_not_duplicate_their_event_type_in_metadata() {
         let message = GatewayOutboundMessage::event(
             "chat",
             Some("message".into()),
-            GatewayEventType::TextDelta,
             GatewayOutboundMessageType::Text,
             "hello",
             HashMap::new(),
         );
 
-        assert_eq!(message.metadata["event"], "text_delta");
+        assert!(message.metadata.is_empty());
         assert_eq!(message.text, "hello");
     }
 }

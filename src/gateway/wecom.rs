@@ -7,7 +7,6 @@ use aws_lc_rs::{
 };
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use log::{debug, info, warn};
 use serde::{Deserialize, Deserializer, Serialize, de, de::DeserializeOwned};
 use tokio::time::{interval, sleep, timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -16,9 +15,9 @@ use uuid::Uuid;
 use crate::{
     config::{AccessPolicy, WecomConfig},
     gateway::{
-        AgentEvent, Channel, GatewayAttachment, GatewayEventType, GatewayInboundMessageType,
-        GatewayMessageSource, GatewayOutboundMessage, GatewayOutboundMessageType, GatewayRuntime,
-        InboundMessage, attachment::download_attachment,
+        AgentEvent, Channel, GatewayAttachment, GatewayInboundMessageType, GatewayMessageSource,
+        GatewayOutboundMessage, GatewayOutboundMessageType, GatewayRuntime, InboundMessage,
+        attachment::download_attachment,
     },
 };
 
@@ -338,7 +337,7 @@ async fn normalize_message(message: IncomingMessage, chat_id: String) -> Result<
 
     Ok(InboundMessage {
         channel_type: Channel::Wecom,
-        platform_message_id: message.msgid,
+        platform_message_id: Some(message.msgid),
         msg_type: GatewayInboundMessageType::Text,
         text: content.text,
         attachments,
@@ -479,10 +478,10 @@ impl WecomBot {
         loop {
             match self.run_connection().await {
                 Ok(()) => {
-                    warn!("WeCom Gateway connection ended; reconnecting");
+                    log::warn!("WeCom Gateway connection ended; reconnecting");
                     retry_delay = Duration::from_secs(1);
                 }
-                Err(error) => warn!("WeCom Gateway connection failed: {error}"),
+                Err(error) => log::warn!("WeCom Gateway connection failed: {error}"),
             }
             sleep(retry_delay).await;
             retry_delay = (retry_delay * 2).min(MAX_RECONNECT_DELAY);
@@ -490,7 +489,7 @@ impl WecomBot {
     }
 
     async fn run_connection(&self) -> Result<()> {
-        info!("connecting WeCom Gateway to {}", self.config.websocket_url);
+        log::info!("connecting WeCom Gateway to {}", self.config.websocket_url);
         let (socket, _) = timeout(CONNECT_TIMEOUT, connect_async(&self.config.websocket_url))
             .await
             .context("timed out connecting to WeCom Bot WebSocket")??;
@@ -515,7 +514,7 @@ impl WecomBot {
             .context("timed out waiting for WeCom subscription response")?
             .ok_or_else(|| anyhow!("WeCom closed the WebSocket during subscription"))??;
         validate_subscription(handshake, &subscribe_id)?;
-        info!("WeCom Gateway subscribed");
+        log::info!("WeCom Gateway subscribed");
 
         let mut heartbeat = interval(HEARTBEAT_INTERVAL);
         heartbeat.tick().await;
@@ -555,9 +554,10 @@ impl WecomBot {
         let message: IncomingMessage =
             serde_json::from_value(frame.body).context("parse WeCom message callback")?;
         if !self.accepts(&message) {
-            debug!(
+            log::debug!(
                 "WeCom message rejected by access policy: message_id={}, chat_type={}",
-                message.msgid, message.chattype
+                message.msgid,
+                message.chattype
             );
             return Ok(());
         }
@@ -567,7 +567,7 @@ impl WecomBot {
         let inbound = match normalize_message(message, chat_id).await {
             Ok(inbound) => inbound,
             Err(error) => {
-                warn!("WeCom message rejected: {error:#}");
+                log::warn!("WeCom message rejected: {error:#}");
                 self.respond_text(writer, &frame.headers.req_id, "暂不支持该消息类型或附件。")
                     .await?;
                 return Ok(());
@@ -584,7 +584,6 @@ impl WecomBot {
                     let outbound = GatewayOutboundMessage::event(
                         outbound_context.0.clone(),
                         outbound_context.1.clone(),
-                        GatewayEventType::TextDelta,
                         GatewayOutboundMessageType::Text,
                         delta,
                         HashMap::new(),
@@ -602,7 +601,6 @@ impl WecomBot {
                     let outbound = GatewayOutboundMessage::event(
                         outbound_context.0.clone(),
                         outbound_context.1.clone(),
-                        GatewayEventType::Completed,
                         GatewayOutboundMessageType::Text,
                         final_content,
                         HashMap::new(),
@@ -622,7 +620,6 @@ impl WecomBot {
                     let outbound = GatewayOutboundMessage::event(
                         outbound_context.0.clone(),
                         outbound_context.1.clone(),
-                        GatewayEventType::Error,
                         GatewayOutboundMessageType::Text,
                         message,
                         HashMap::new(),

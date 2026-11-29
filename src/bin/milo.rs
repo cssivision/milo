@@ -2,7 +2,6 @@ use std::{env, path::PathBuf};
 
 use anyhow::{Context, Result};
 use getopts::Options;
-use log::info;
 use milo::{
     agent::{RigAgent, RigAgentConfig, profile::FileProfileStore},
     config::{Config, GatewayConfig},
@@ -52,6 +51,7 @@ async fn main() -> Result<()> {
     env_logger::Builder::new().filter_level(log_level).init();
 
     let gateway_count = config.gateway.len();
+    let profile_path = config.agent.profile_path.clone();
     let agent = RigAgent::new(
         RigAgentConfig {
             model: config.model,
@@ -60,13 +60,13 @@ async fn main() -> Result<()> {
             mcp: config.mcp,
             storage_dir: config.storage_dir,
         },
-        FileProfileStore::new(config.profile_dir),
+        FileProfileStore::with_profile_path(config.profile_dir, profile_path),
     )
     .await?;
     let gateway = GatewayRuntime::new(agent.clone());
     let mut tasks = tokio::task::JoinSet::new();
 
-    info!(
+    log::info!(
         "starting milo: config={}, gateways={gateway_count}",
         config_path.display()
     );
@@ -87,7 +87,7 @@ async fn main() -> Result<()> {
     let result = tokio::select! {
         result = tokio::signal::ctrl_c() => {
             result?;
-            info!("shutdown signal received");
+            log::info!("shutdown signal received");
             Ok(())
         }
         result = tasks.join_next() => match result {

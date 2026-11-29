@@ -22,11 +22,19 @@ pub trait ProfileStore: Send + Sync {
 #[derive(Clone)]
 pub struct FileProfileStore {
     root: PathBuf,
+    profile_path: Option<PathBuf>,
 }
 
 impl FileProfileStore {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            profile_path: None,
+        }
+    }
+
+    pub fn with_profile_path(root: PathBuf, profile_path: Option<PathBuf>) -> Self {
+        Self { root, profile_path }
     }
 
     pub fn load(&self, user_id: &str) -> Result<Profile> {
@@ -60,12 +68,32 @@ impl FileProfileStore {
                 Ok(content)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::write(&path, "")
+                let content = self.seed_content(name)?;
+                fs::write(&path, &content)
                     .with_context(|| format!("create profile file {}", path.display()))?;
-                Ok(String::new())
+                Ok(content)
             }
             Err(error) => {
                 Err(error).with_context(|| format!("read profile file {}", path.display()))
+            }
+        }
+    }
+
+    fn seed_content(&self, name: &str) -> Result<String> {
+        let source_name = match name {
+            "soul.md" => "SOUL.md",
+            "user.md" => "USER.md",
+            _ => return Ok(String::new()),
+        };
+        let Some(profile_path) = &self.profile_path else {
+            return Ok(String::new());
+        };
+        let source = profile_path.join(source_name);
+        match fs::read_to_string(&source) {
+            Ok(content) => Ok(content),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => {
+                Err(error).with_context(|| format!("read profile seed {}", source.display()))
             }
         }
     }
@@ -106,6 +134,24 @@ mod tests {
             store.load("http:alice").unwrap().user_md,
             "- Prefers concise replies."
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn seeds_missing_profile_files_without_overwriting_them() {
+        let root = std::env::temp_dir().join(format!("milo-profile-test-{}", Uuid::new_v4()));
+        let seed = root.join("seed");
+        fs::create_dir_all(&seed).unwrap();
+        fs::write(seed.join("SOUL.md"), "seed soul").unwrap();
+        fs::write(seed.join("USER.md"), "seed user").unwrap();
+        let store = FileProfileStore::with_profile_path(root.clone(), Some(seed.clone()));
+
+        let profile = store.load("http:alice").unwrap();
+        assert_eq!(profile.soul_md, "seed soul");
+        assert_eq!(profile.user_md, "seed user");
+
+        fs::write(seed.join("SOUL.md"), "new seed soul").unwrap();
+        assert_eq!(store.load("http:alice").unwrap().soul_md, "seed soul");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
