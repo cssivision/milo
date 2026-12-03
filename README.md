@@ -38,6 +38,25 @@ The `[model]` endpoint must implement OpenAI's Chat Completions API
 (`POST /v1/chat/completions`). Set `base_url` to the API's versioned base URL,
 for example `https://api.openai.com/v1`.
 
+Optional `[[mcp]]` entries connect to Streamable HTTP MCP servers during
+startup. Their tools are made available to the model as
+`<server-name>__<tool-name>`:
+
+```toml
+[[mcp]]
+name = "github"
+url = "https://mcp.example.com/mcp"
+
+[mcp.headers]
+Authorization = "Bearer replace_with_a_token"
+```
+
+`[agent]` controls the system prompt, profile seeds, shared skills, built-in
+toolsets, and execution limits. All file paths in this section, as well as
+`storage_dir` and `profile_dir`, are resolved relative to `config.toml`.
+`disabled_toolsets` can disable `current_time`, `profile`, `file`, `terminal`,
+`todo`, `skills`, or a configured MCP server such as `mcp:github`.
+
 Set `[log].level` to `off`, `error`, `warn`, `info`, `debug`, or `trace`.
 The application records lifecycle, connection, authentication, and error events
 but does not log credentials or message content.
@@ -132,23 +151,51 @@ complete response text.
 ### Persistent Conversations
 
 Rig's filesystem-backed conversation memory persists each
-`channel + profile_id + session_id` under `.milo/sessions/`. Per-user
-profiles remain in `.milo/profile/<user-hash>/user.md` and `soul.md`.
+`channel + profile_id + session_id` under `.milo/sessions/`. Session-local
+todo lists are stored separately under `.milo/todos/` using a hash of that same
+session identity. Per-user profiles remain in
+`.milo/profile/<user-hash>/user.md` and `soul.md`.
 
 `user.md` and `soul.md` are loaded into the system prompt for every request.
 The agent can selectively update its current user's `user.md` through the
 `profile` tool; it cannot modify `soul.md`.
 
-### File Reading and Local Terminal Tools
+On first access, `[agent].profile_path` can seed missing profile files from
+`SOUL.md` and `USER.md`. Existing per-user profile files are never replaced.
 
-The optional `[sandbox]` configuration exposes `read_file`, `write_file`,
-`patch`, `search_files`, and `terminal` tools to the Rig Agent. File paths are
-relative to the sandbox workspace; absolute, traversing, and known binary-file
-paths are rejected. `read_file` provides numbered output, an `offset` and
-`limit` (up to 2,000 lines), and continuation markers near 100K characters.
-`write_file` atomically replaces a text file, `patch` makes exact one/all text
-replacements and returns a unified diff, and `search_files` searches text or
-file names with capped results.
+### Built-in Tools, Skills, and Sandbox
+
+Milo registers `current_time`, `profile`, `todo_list`, skill, file, and
+terminal toolsets by default. `todo_list` reads the current checklist when
+called without `todos`; otherwise it replaces the checklist, or merges
+updates by ID when `merge` is true. Todo items support `pending`,
+`in_progress`, `completed`, and `cancelled` states and are isolated to the
+current session.
+
+The skills toolset exposes `skills_list`, `skill_view`, and `skill_manage`.
+Shared skills from `[agent].shared_skills_dir` are copied to
+`.milo/skills/global` at startup. Personal skills are profile-scoped, override
+shared skills with the same name, and are stored beneath
+`.milo/skills/profiles/`. A skill directory must contain a `SKILL.md`; viewing
+a skill mirrors its files into the session sandbox under `.milo/skills/<name>/`.
+
+`read_file`, `write_file`, `patch`, `search_files`, and `terminal` use the
+optional `[sandbox]` configuration. File paths are relative to the sandbox
+workspace; absolute, traversing, and known binary-file paths are rejected.
+`read_file` provides numbered output, an `offset` and `limit` (up to 2,000
+lines), and continuation markers near 100K characters. `write_file`
+atomically replaces a text file, `patch` makes exact one/all text replacements
+and returns a unified diff, and `search_files` searches text or file names with
+capped results.
+
+`agent.max_turns`, `agent.max_parallel_tool_calls`, and
+`agent.run_timeout_seconds` bound each agent run. Runs for the same user and
+conversation are serialized; separate sessions can run concurrently. Within a
+run, tools that Rig permits to overlap can execute concurrently in the local
+sandbox. Each same-session command gets a private OverlayFS writable layer;
+successful changes are committed to the persistent workspace in backend-start
+order. Tools with overlapping footprints remain ordered by Rig, so concurrent
+commands should not depend on each other's uncommitted changes.
 
 Select the sandbox backend with `sandbox.backend`; local settings belong under
 `[sandbox.local]`. The `terminal` tool accepts a shell command string and an
@@ -168,10 +215,11 @@ cargo build --bins
 ```
 
 `source_dir` is mounted as the read-only lower layer of an overlay workspace.
-Each conversation receives one private upper/work/workspace set, so writes
-from file tools and terminal commands persist across tool calls in that
-conversation only. `source_dir` is never modified. The per-conversation
-workspace is removed when Milo shuts down.
+Each conversation has a private persistent layer, while each command gets its
+own temporary writable OverlayFS layer. This permits safe same-session command
+concurrency while retaining committed writes for later tool calls.
+`source_dir` is never modified. The per-conversation workspace is removed when
+Milo shuts down.
 
 When enabled on Linux, each execution starts in user, mount, PID, IPC, UTS,
 and network namespaces. It uses the isolated overlay workspace, Landlock for
