@@ -184,18 +184,30 @@ optional `[sandbox]` configuration. File paths are relative to the sandbox
 workspace; absolute, traversing, and known binary-file paths are rejected.
 `read_file` provides numbered output, an `offset` and `limit` (up to 2,000
 lines), and continuation markers near 100K characters. `write_file`
-atomically replaces a text file, `patch` makes exact one/all text replacements
-and returns a unified diff, and `search_files` searches text or file names with
-capped results.
+atomically replaces a text file. `patch` applies a complete structured
+multi-file patch such as:
+
+```text
+*** Begin Patch
+*** Update File: src/main.rs
+@@
+-old
++new
+*** End Patch
+```
+
+It supports `Add File`, `Update File`, `Delete File`, and `Move to`. Milo
+validates every operation and hunk before writing; individual file writes are
+atomic, but a later commit failure can leave earlier operations applied.
+`search_files` searches text or file names with capped results.
 
 `agent.max_turns`, `agent.max_parallel_tool_calls`, and
 `agent.run_timeout_seconds` bound each agent run. Runs for the same user and
 conversation are serialized; separate sessions can run concurrently. Within a
 run, tools that Rig permits to overlap can execute concurrently in the local
-sandbox. Each same-session command gets a private OverlayFS writable layer;
-successful changes are committed to the persistent workspace in backend-start
-order. Tools with overlapping footprints remain ordered by Rig, so concurrent
-commands should not depend on each other's uncommitted changes.
+sandbox. Tools with overlapping workspace footprints remain ordered by Rig.
+The terminal tool declares the whole workspace as writable because arbitrary
+commands may modify any project path.
 
 Select the sandbox backend with `sandbox.backend`; local settings belong under
 `[sandbox.local]`. The `terminal` tool accepts a shell command string and an
@@ -214,19 +226,25 @@ development, build both binaries before enabling it:
 cargo build --bins
 ```
 
-`source_dir` is mounted as the read-only lower layer of an overlay workspace.
-Each conversation has a private persistent layer, while each command gets its
-own temporary writable OverlayFS layer. This permits safe same-session command
-concurrency while retaining committed writes for later tool calls.
-`source_dir` is never modified. The per-conversation workspace is removed when
-Milo shuts down.
+`workspace_root` is the real project directory used by the local sandbox. When
+omitted, it defaults to Milo's process working directory.
+Terminal and file tools modify it directly, so use normal Git workflows such
+as `git diff` and `git commit` to inspect and retain changes. Milo does not
+create a per-conversation overlay workspace or automatically discard project
+changes at shutdown.
 
-When enabled on Linux, each execution starts in user, mount, PID, IPC, UTS,
-and network namespaces. It uses the isolated overlay workspace, Landlock for
-filesystem restrictions, seccomp for dangerous syscall denial, and a timeout.
-The sandbox has no network and applies CPU, address-space, process-count, and
-output-size limits. If a required kernel feature or setup step fails, execution
-fails rather than running on the host.
+The HTTP gateway may provide an absolute existing `workspace_dir` in a chat
+request. That request's tools use the specified directory instead of
+`workspace_root`; requests without it use the configured fallback. This field
+is intended only for trusted local orchestration clients because it selects a
+host filesystem directory.
+
+When enabled on Linux, each execution starts in user, mount, PID, IPC, and UTS
+namespaces. It uses Landlock for filesystem restrictions, seccomp for dangerous
+syscall denial, and a timeout. Commands retain the host network; use normal
+network controls when access must be restricted. The sandbox applies CPU,
+address-space, process-count, and output-size limits. If a required kernel
+feature or setup step fails, execution fails rather than running on the host.
 
 ### WeCom Media
 

@@ -391,11 +391,17 @@ impl<S: ProfileStore + 'static> RigAgent<S> {
         Ok(self.system_prompt(&profile))
     }
 
-    async fn builder(&self, session_key: String, profile_key: String) -> Result<AgentBuilder> {
+    async fn builder(
+        &self,
+        session_key: String,
+        profile_key: String,
+        workspace_dir: Option<std::path::PathBuf>,
+    ) -> Result<AgentBuilder> {
         let system_prompt = self.system_prompt_for(&profile_key).await?;
         let tool_context = ToolContext::new(
             self.sandbox.clone(),
             session_key,
+            workspace_dir,
             self.profile_store.clone(),
             profile_key,
             self.skill_store.clone(),
@@ -588,7 +594,7 @@ impl<S: ProfileStore + 'static> Agent for RigAgent<S> {
             let profile_key = profile_key(message.channel_type, sender_id);
             let context = user_content(&message)?;
             let rig_agent = agent
-                .builder(session_key.clone(), profile_key)
+                .builder(session_key.clone(), profile_key, message.workspace_dir.clone())
                 .await?
                 .build();
             let mut stream = agent.stream(session_key, rig_agent, context);
@@ -759,6 +765,7 @@ mod tests {
                 sender_id: Some("alice".into()),
                 metadata: HashMap::new(),
             },
+            workspace_dir: None,
             metadata: HashMap::new(),
         };
 
@@ -788,6 +795,7 @@ mod tests {
                 sender_id: Some("alice".into()),
                 metadata: HashMap::new(),
             },
+            workspace_dir: None,
             metadata: HashMap::new(),
         };
 

@@ -18,9 +18,10 @@ use crate::{
 #[derive(Clone)]
 pub struct ToolContext {
     sandbox: Arc<dyn SandboxBackend>,
-    session_id: Arc<str>,
+    session_id: String,
+    workspace_dir: Option<Arc<PathBuf>>,
     profile_store: Arc<dyn ProfileStore>,
-    profile_key: Arc<str>,
+    profile_key: String,
     skill_store: Arc<dyn SkillStore>,
     sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
 }
@@ -28,19 +29,20 @@ pub struct ToolContext {
 impl ToolContext {
     pub fn new(
         sandbox: Arc<dyn SandboxBackend>,
-        session_id: impl Into<Arc<str>>,
+        session_id: String,
+        workspace_dir: Option<PathBuf>,
         profile_store: Arc<dyn ProfileStore>,
-        profile_key: impl Into<Arc<str>>,
+        profile_key: String,
         skill_store: Arc<dyn SkillStore>,
         sandbox_env_provider: Option<Arc<dyn SandboxEnvProvider>>,
     ) -> Result<Self> {
-        let session_id = session_id.into();
-        SandboxInvocationContext::new(session_id.clone())?;
+        SandboxInvocationContext::new(session_id.clone(), workspace_dir.clone())?;
         Ok(Self {
             sandbox,
             session_id,
+            workspace_dir: workspace_dir.map(Arc::new),
             profile_store,
-            profile_key: profile_key.into(),
+            profile_key,
             skill_store,
             sandbox_env_provider,
         })
@@ -54,7 +56,7 @@ impl ToolContext {
         self.profile_store.clone()
     }
 
-    pub fn profile_key(&self) -> Arc<str> {
+    pub fn profile_key(&self) -> String {
         self.profile_key.clone()
     }
 
@@ -63,13 +65,17 @@ impl ToolContext {
     }
 
     /// The stable key that identifies this channel, sender, and conversation.
-    pub fn session_key(&self) -> Arc<str> {
+    pub fn session_key(&self) -> String {
         self.session_id.clone()
     }
 
     /// A stable virtual absolute path used only for Rig footprint comparison.
     pub fn workspace_scope(&self, path: impl AsRef<std::path::Path>) -> PathBuf {
-        scope_root("workspace", &self.session_id).join(path)
+        let key = self.workspace_dir.as_ref().map_or_else(
+            || "default-workspace".to_owned(),
+            |path| path.to_string_lossy().into_owned(),
+        );
+        scope_root("workspace", &key).join(path)
     }
 
     pub fn profile_scope(&self) -> PathBuf {
@@ -83,8 +89,11 @@ impl ToolContext {
     /// Construct a fresh backend invocation context for one tool call while
     /// retaining the stable identity of its conversation.
     pub fn new_sandbox_invocation(&self) -> SandboxInvocationContext {
-        SandboxInvocationContext::new(self.session_id.clone())
-            .expect("ToolContext validates its session identity at construction")
+        SandboxInvocationContext::new(
+            self.session_id.clone(),
+            self.workspace_dir.as_deref().cloned(),
+        )
+        .expect("ToolContext validates its session identity at construction")
     }
 
     /// Resolve host-provided variables for one command and create its sandbox

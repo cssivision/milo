@@ -161,7 +161,7 @@ impl Toolset for TodoToolset {
     async fn register(&self, builder: AgentBuilder, context: &ToolContext) -> Result<AgentBuilder> {
         Ok(builder.tool(todo::TodoListTool::new(
             self.root.clone(),
-            context.session_key().to_string(),
+            context.session_key(),
             context.todo_scope(),
         )))
     }

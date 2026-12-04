@@ -2,7 +2,7 @@ mod attachment;
 mod http;
 mod wecom;
 
-use std::{collections::HashMap, pin::Pin, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, pin::Pin, sync::Arc};
 
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -69,6 +69,8 @@ pub struct GatewayInboundMessage {
     #[serde(default)]
     pub attachments: Vec<GatewayAttachment>,
     pub source: GatewayMessageSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_dir: Option<PathBuf>,
     #[serde(default)]
     pub metadata: HashMap<String, Value>,
 }
@@ -276,6 +278,7 @@ mod tests {
                 sender_id: Some("user-1".into()),
                 metadata: HashMap::new(),
             },
+            workspace_dir: None,
             metadata: HashMap::new(),
         });
         let reply = stream.next().await.unwrap().unwrap();

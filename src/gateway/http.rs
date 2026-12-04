@@ -1,4 +1,4 @@
-use std::{collections::HashMap, convert::Infallible, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -34,6 +34,8 @@ struct ChatRequest {
     #[serde(default)]
     session_id: Option<String>,
     profile_id: String,
+    #[serde(default)]
+    workspace_dir: Option<PathBuf>,
     #[serde(default)]
     attachments: Vec<GatewayAttachment>,
     #[serde(default)]
@@ -83,13 +85,22 @@ async fn chat_stream(
 
     let session_id = request
         .session_id
-        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
         .unwrap_or_else(|| format!("http:{}", Uuid::new_v4()));
-    let profile_id = request.profile_id.trim();
+    let profile_id = request.profile_id.trim().to_owned();
     if profile_id.is_empty() {
         log::error!("profile_id is required");
         return Err(StatusCode::BAD_REQUEST);
     }
+    let workspace_dir = request
+        .workspace_dir
+        .map(validate_workspace_dir)
+        .transpose()
+        .map_err(|error| {
+            log::warn!("HTTP Gateway rejected workspace_dir: {error}");
+            StatusCode::BAD_REQUEST
+        })?;
     let attachments = resolve_attachments(request.attachments)
         .await
         .map_err(|error| {
@@ -105,9 +116,10 @@ async fn chat_stream(
         attachments,
         source: GatewayMessageSource {
             chat_id: session_id,
-            sender_id: Some(profile_id.to_owned()),
+            sender_id: Some(profile_id),
             metadata: HashMap::new(),
         },
+        workspace_dir,
         metadata: request.metadata,
     };
     let outbound_context = (
@@ -178,6 +190,19 @@ async fn chat_stream(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+fn validate_workspace_dir(path: PathBuf) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        anyhow::bail!("workspace_dir must be an absolute path");
+    }
+    if !path.is_dir() {
+        anyhow::bail!(
+            "workspace_dir must be an existing directory: {}",
+            path.display()
+        );
+    }
+    path.canonicalize().context("canonicalize workspace_dir")
+}
+
 fn is_authorized(headers: &HeaderMap, token: &str) -> bool {
     let expected = format!("Bearer {token}");
     headers
@@ -243,5 +268,27 @@ mod tests {
         .unwrap();
 
         assert_eq!(request.attachments[0].data, Some(vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn validates_optional_workspace_directory() {
+        let current = std::env::current_dir().unwrap();
+        assert_eq!(
+            validate_workspace_dir(current.clone()).unwrap(),
+            current.canonicalize().unwrap()
+        );
+        assert!(validate_workspace_dir(PathBuf::from("relative")).is_err());
+        assert!(validate_workspace_dir(PathBuf::from("/definitely/not/a/milo/workspace")).is_err());
+    }
+
+    #[test]
+    fn parses_workspace_directory_from_request() {
+        let request: ChatRequest = serde_json::from_value(serde_json::json!({
+            "message": "hello",
+            "profile_id": "alice",
+            "workspace_dir": std::env::current_dir().unwrap(),
+        }))
+        .unwrap();
+        assert!(request.workspace_dir.is_some());
     }
 }

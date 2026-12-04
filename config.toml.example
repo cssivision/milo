@@ -66,9 +66,7 @@ max_compression_attempts = 3
 max_turns = 99
 # Maximum same-turn tool calls that may run concurrently. Defaults to 16.
 # Built-in tools with overlapping write paths still run in call order. Terminal
-# is intentionally an exception and may run concurrently with other tools. The
-# local sandbox gives each concurrent command a private overlay layer and
-# commits successful changes in backend-start order.
+# touches the entire workspace and therefore is serialized with file tools.
 max_parallel_tool_calls = 16
 # Total wall-clock limit for one agent run, in seconds. Defaults to 300.
 # Runs for the same user and conversation are serialized; distinct sessions run concurrently.
@@ -79,13 +77,13 @@ run_timeout_seconds = 300
 backend = "local"
 
 [sandbox.local]
-# Linux only. When enabled, commands run in user, mount, PID, IPC, UTS, and
-# network namespaces with a persistent-per-conversation overlay workspace,
-# Landlock, and seccomp. Workspaces are removed when Milo shuts down.
-enabled = false
-workspace_dir = ".milo/sandbox"
-# This directory becomes the read-only lower layer; it is never modified.
-source_dir = "."
+# Linux only. When enabled, commands run in user, mount, PID, IPC, and UTS
+# namespaces with Landlock and seccomp. They retain host network access and
+# directly modify this local project directory; use Git to inspect, commit,
+# and share changes. This is the fallback when an HTTP request omits
+# workspace_dir. Omit workspace_root to use Milo's current working directory.
+enabled = true
+# workspace_root = "/absolute/path/to/project"
 # Maximum wall-clock duration of one sandbox command, in seconds.
 timeout_seconds = 10
 # Maximum combined stdout and stderr captured from one command, in bytes.

@@ -36,8 +36,8 @@ impl Tool for TerminalTool {
                 "the dedicated tools cannot cover; use read_file rather than cat, head, or tail to ",
                 "inspect text files. Foreground only: the call waits for completion and ",
                 "returns immediately when the command finishes. On timeout the process is killed and ",
-                "any captured output is returned. The sandbox has no network; its writable overlay ",
-                "workspace persists for this conversation only and never changes source_dir. Skills loaded ",
+                "any captured output is returned. The sandbox has network access and directly modifies ",
+                "the controlled project workspace. Skills loaded ",
                 "with skill_view are available at .milo/skills/<name>/."
             )
             .to_owned()
@@ -64,9 +64,9 @@ impl Tool for TerminalTool {
     }
 
     fn footprint(&self, _args: &Self::Args) -> Touches {
-        // Commands can touch arbitrary workspace paths. Terminal is explicitly
-        // configured as a parallel exception, so declare no overlapping scope.
-        Touches::Reads(Scope::Paths(Vec::new()))
+        // Commands can touch arbitrary workspace paths, so serialize them with
+        // every tool that reads or writes the controlled project workspace.
+        Touches::Writes(Scope::Paths(vec![self.context.workspace_scope(".")]))
     }
 
     async fn call(

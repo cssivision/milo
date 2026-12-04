@@ -346,6 +346,7 @@ async fn normalize_message(message: IncomingMessage, chat_id: String) -> Result<
             sender_id: Some(message.from.userid),
             metadata: HashMap::new(),
         },
+        workspace_dir: None,
         metadata: HashMap::new(),
     })
 }

@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -61,20 +65,33 @@ pub trait SandboxEnvProvider: Send + Sync {
 /// must never be interpreted as a filesystem path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SandboxInvocationContext {
-    session_id: Arc<str>,
+    session_id: String,
+    workspace_dir: Option<PathBuf>,
 }
 
 impl SandboxInvocationContext {
-    pub fn new(session_id: impl Into<Arc<str>>) -> Result<Self> {
-        let session_id = session_id.into();
-        if session_id.trim().is_empty() {
+    pub fn new(session_id: String, workspace_dir: Option<PathBuf>) -> Result<Self> {
+        if session_id.is_empty() {
             bail!("sandbox session identity cannot be empty");
         }
-        Ok(Self { session_id })
+        if workspace_dir
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute() || !path.is_dir())
+        {
+            bail!("sandbox workspace directory must be an existing absolute directory");
+        }
+        Ok(Self {
+            session_id,
+            workspace_dir,
+        })
     }
 
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    pub fn workspace_dir(&self) -> Option<&Path> {
+        self.workspace_dir.as_deref()
     }
 }
 
@@ -180,7 +197,7 @@ mod tests {
         let config = SandboxConfig {
             backend: "custom".into(),
             backends: toml::toml! {
-                custom = { enabled = false, marker = "selected" }
+                custom = { enabled = false, workspace_root = "selected" }
                 other = { marker = "not selected" }
             },
             base_dir: PathBuf::from("/config-base"),
@@ -189,15 +206,15 @@ mod tests {
         registry.build(config).unwrap();
 
         let config = captured.lock().unwrap().clone().unwrap();
-        assert_eq!(config.raw["marker"].as_str(), Some("selected"));
+        assert_eq!(config.raw["workspace_root"].as_str(), Some("selected"));
         assert!(config.raw.get("other").is_none());
         assert_eq!(config.base_dir, PathBuf::from("/config-base"));
     }
 
     #[test]
     fn invocation_context_requires_a_stable_nonempty_identity() {
-        assert!(SandboxInvocationContext::new("").is_err());
-        let context = SandboxInvocationContext::new("Http:alice:chat").unwrap();
+        assert!(SandboxInvocationContext::new(String::new(), None).is_err());
+        let context = SandboxInvocationContext::new("Http:alice:chat".into(), None).unwrap();
         assert_eq!(context.session_id(), "Http:alice:chat");
     }
 }

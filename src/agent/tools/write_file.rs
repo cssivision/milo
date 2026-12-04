@@ -9,7 +9,6 @@ use super::{
     file_helpers::{shell_quote, validate_path},
 };
 const FILE_TIMEOUT_SECONDS: u64 = 60;
-const MAX_CONTENT_BYTES: usize = 1_000_000;
 
 #[derive(Clone)]
 pub struct WriteFileTool {
@@ -35,8 +34,8 @@ impl Tool for WriteFileTool {
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
-        "Atomically create or replace a UTF-8 text file in the persistent sandbox workspace. \
-         The path must be relative to that workspace; changes never modify source_dir."
+        "Atomically create or replace a UTF-8 text file in the controlled workspace. \
+         The path must be relative to the project workspace."
             .into()
     }
 
@@ -63,11 +62,6 @@ impl Tool for WriteFileTool {
         args: WriteFileArgs,
     ) -> Result<Self::Output, ToolExecutionError> {
         let path = validate_path(Self::NAME, &args.path).map_err(ToolExecutionError::other)?;
-        if args.content.len() > MAX_CONTENT_BYTES {
-            return Err(ToolExecutionError::other(format!(
-                "write_file: content exceeds {MAX_CONTENT_BYTES} bytes"
-            )));
-        }
         let command = write_command(&path, &args.content);
         let request = self
             .context

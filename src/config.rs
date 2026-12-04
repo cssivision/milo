@@ -728,15 +728,15 @@ mod tests {
 
                 [sandbox.local]
                 enabled = true
-                workspace_dir = "sandbox"
+                workspace_root = "workspace"
             "#,
         )
         .unwrap();
 
         assert_eq!(config.sandbox.backend, "local");
         assert_eq!(
-            config.sandbox.backends["local"]["workspace_dir"].as_str(),
-            Some("sandbox")
+            config.sandbox.backends["local"]["workspace_root"].as_str(),
+            Some("workspace")
         );
     }
 }
